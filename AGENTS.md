@@ -3,7 +3,10 @@
 The built-in coding agent (`actions/dev_agent.py`) reads this file before every
 change it makes to this project, and so should any other agent or contributor.
 Each rule below exists because breaking it produced code that looked right,
-passed a syntax check and did nothing when used.
+passed a syntax check and did nothing when used. Read `MINDER_PRODUCT_CHARTER.md`
+first: it is the canonical definition of what MINDER is, what it is not, and
+which acceptance gates remain open. Do not let inherited Mark LVI behavior or
+a narrow implementation task redefine the product.
 
 This codebase retains several inherited internal names such as `JarvisUI` and
 `shutdown_jarvis` for compatibility. Do not mass-rename those symbols as part

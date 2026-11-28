@@ -6,7 +6,7 @@ MINDER is a Windows-first desktop assistant adapted from [Mark LVI by FatihMakes
 
 MINDER is the user's personal **Jarvis-style desktop assistant**: a Windows desktop app that listens and speaks, reasons through the LLM provider the user selected, operates supported desktop applications and browser workflows, helps with files and coding, and keeps inspectable long-term memory under the user's control. It has a text fallback, explicit approval gates for consequential actions, and a custom Liquid Glass-inspired HUD. It is not a new operating system or a browser. The product identity is **MINDER**; legacy internal names such as `JarvisUI` and `JarvisLive` remain only for code compatibility.
 
-> **Development status:** foundation and provider integration are in progress. The application has not yet been verified on the target Windows 11 computer. A green syntax check is not proof that the desktop app launches or that every feature works.
+> **Development status (2026-11-28):** the core architecture and automated regression foundations are implemented. GitHub Actions run #483 is green across Python 3.11–3.13, Windows regression and provider regression. Real Windows 11 hardware acceptance, live provider/voice selection, final polish and release packaging remain open. See the [canonical MINDER product charter](MINDER_PRODUCT_CHARTER.md); CI is not proof of physical microphone, speaker or desktop acceptance.
 
 ## Current direction
 
@@ -93,6 +93,7 @@ That suite exercises the provider pipeline with mocks and a local test server. I
 
 ## Project notes
 
+- [Canonical MINDER product charter and definition of done](MINDER_PRODUCT_CHARTER.md)
 - [MINDER project plan](MINDER_PROJECT_PLAN.md)
 - [Hey MINDER wake-word training and acceptance guide](MINDER_WAKE_WORD_TRAINING.md)
 - [Hey MINDER Windows training compatibility audit](MINDER_WAKE_WORD_WINDOWS_COMPATIBILITY.md)
