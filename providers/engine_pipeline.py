@@ -247,8 +247,25 @@ class PipelineEngine:
             if total > self._history_chars:
                 cut = i + 1
                 break
-        while cut < len(self._history) and self._history[cut].get("role") == "tool":
-            cut += 1
+        if cut < len(self._history) and self._history[cut].get("role") == "tool":
+            # The cut can land in the middle of a multi-tool response. If its
+            # assistant request is immediately before the tool-result group,
+            # move the boundary BACK to that request; otherwise discard the
+            # orphaned results. Moving forward unconditionally would preserve
+            # the assistant tool_calls while deleting the results it requested.
+            group_start = cut
+            while (group_start > 0
+                   and self._history[group_start - 1].get("role") == "tool"):
+                group_start -= 1
+            preceding = group_start - 1
+            if (preceding >= 0
+                    and self._history[preceding].get("role") == "assistant"
+                    and self._history[preceding].get("tool_calls")):
+                cut = preceding
+            else:
+                while (cut < len(self._history)
+                       and self._history[cut].get("role") == "tool"):
+                    cut += 1
 
         if cut >= len(self._history) and self._history:
             # The newest message is the one the model must answer. If that

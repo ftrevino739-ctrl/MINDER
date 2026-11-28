@@ -79,3 +79,6 @@ Target development machine: Windows 11 with 8 GB RAM.
 - Back up user configuration before migrations.
 - Never commit API keys, tokens, memory databases, recordings, or personal data.
 - Keep a change log of behavior changes and known limitations.
+
+
+- **Pipeline history boundary follow-up (2026-11-28):** corrected a trimming edge case where the history budget could cut directly at a tool result. The previous boundary adjustment skipped tool-role entries, which could leave the assistant's tool-call request in history while dropping the result(s) it requested. The boundary now moves backward to retain the immediately preceding assistant tool-call and its complete consecutive result group; orphan tool results are still discarded when their request is absent. Added regressions for a single result and a multi-tool result group. This is a history-integrity fix only; provider routing and external actions are unchanged.

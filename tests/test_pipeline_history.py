@@ -56,6 +56,49 @@ class PipelineHistoryTests(unittest.TestCase):
 
         self.assertEqual(messages, [engine._history[-1]])
 
+    def test_cut_at_first_tool_result_keeps_the_whole_tool_exchange(self):
+        engine = PipelineEngine(HistoryLLM(), history_chars=220)
+        call = { "id": "call-a", "type": "function",
+                 "function": {"name": "search", "arguments": "{}"} }
+        engine._history = [
+            {"role": "user", "content": "old " * 80},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call-a", "name": "search",
+             "content": "result A"},
+            {"role": "assistant", "content": "The result is A."},
+        ]
+
+        messages = engine._trimmed()
+
+        self.assertEqual(messages[0].get("tool_calls", [])[0]["id"], "call-a")
+        self.assertEqual(messages[1]["tool_call_id"], "call-a")
+        self.assertEqual(messages[-1]["role"], "assistant")
+
+    def test_cut_inside_multi_tool_results_keeps_all_results_for_the_call(self):
+        engine = PipelineEngine(HistoryLLM(), history_chars=280)
+        calls = [
+            {"id": "call-a", "type": "function",
+             "function": {"name": "first", "arguments": "{}"}},
+            {"id": "call-b", "type": "function",
+             "function": {"name": "second", "arguments": "{}"}},
+        ]
+        engine._history = [
+            {"role": "user", "content": "old " * 100},
+            {"role": "assistant", "content": None, "tool_calls": calls},
+            {"role": "tool", "tool_call_id": "call-a", "name": "first",
+             "content": "A"},
+            {"role": "tool", "tool_call_id": "call-b", "name": "second",
+             "content": "B"},
+            {"role": "assistant", "content": "Both complete."},
+        ]
+
+        messages = engine._trimmed()
+
+        self.assertEqual(messages[0]["role"], "assistant")
+        self.assertEqual([m.get("tool_call_id") for m in messages[1:3]],
+                         ["call-a", "call-b"])
+        self.assertEqual(messages[-1]["content"], "Both complete.")
+
 
 if __name__ == "__main__":
     unittest.main()
