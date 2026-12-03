@@ -87,3 +87,6 @@ Target development machine: Windows 11 with 8 GB RAM.
 ## Canonical product definition and current gate (2026-12-03)
 
 Read [MINDER_PRODUCT_CHARTER.md](MINDER_PRODUCT_CHARTER.md) before changing scope. It explicitly preserves the user's original concept: a full Jarvis-style desktop assistant that listens, reasons, remembers and safely controls the PC—not a chatbot, OS, browser or wake-word-only tool. The charter also lists the exact remaining gates. Current CI is green (#487), but provider/model/voice measurement, real Windows 11 audio and desktop acceptance, automatic barge-in, genuine Hey MINDER model training, final visual review and release packaging remain unfinished. These are not tasks that CI or an assistant-only GitHub edit can honestly certify; target-device validation is required.
+
+
+- **Confirmation preview size enforcement (2026-12-03):** the approval queue now enforces its documented 12,000-character review-detail ceiling and validates the operation key, title, detail type and callable before queuing. Oversized or malformed requests fail closed before the HUD is shown; focused regression tests cover oversized payloads and invalid callbacks. Awaiting CI verification.

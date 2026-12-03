@@ -74,6 +74,26 @@ class ConfirmationQueueTests(unittest.TestCase):
         self.assertEqual(len(blocked), count - 1)
         self.assertEqual(len(self.show_calls), 1)
 
+    def test_oversized_review_details_fail_closed_before_showing_hud(self):
+        ran = []
+        result = confirm.request(
+            "large", "Large operation", "x" * (confirm.MAX_DETAIL_CHARS + 1),
+            lambda: ran.append(True),
+        )
+
+        self.assertIn("exceed", result)
+        self.assertIn("Nothing was done", result)
+        self.assertEqual(self.show_calls, [])
+        self.assertEqual(confirm.pending_title(), "")
+        self.assertEqual(ran, [])
+
+    def test_invalid_operation_callback_fails_closed(self):
+        result = confirm.request("invalid", "Invalid operation", "Review", None)
+
+        self.assertIn("not executable", result)
+        self.assertEqual(self.show_calls, [])
+        self.assertEqual(confirm.pending_title(), "")
+
     def test_failed_hud_callback_clears_its_pending_request(self):
         confirm.bind(
             lambda _title, _detail: (_ for _ in ()).throw(RuntimeError("HUD offline")),

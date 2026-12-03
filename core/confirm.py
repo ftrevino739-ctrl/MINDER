@@ -90,6 +90,21 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     rather than reading an English string verbatim."""
     global _pending
 
+    # Validate the review payload before placing anything on the HUD. The
+    # documented size limit is a safety boundary, not merely a UI preference:
+    # a truncated preview must never authorize a larger hidden operation.
+    if not isinstance(key, str) or not key.strip():
+        return "Could not ask for confirmation: invalid operation key. Nothing was done."
+    if not isinstance(title, str) or not title.strip():
+        return "Could not ask for confirmation: invalid operation title. Nothing was done."
+    if not isinstance(detail, str):
+        return "Could not ask for confirmation: review details are invalid. Nothing was done."
+    if len(detail) > MAX_DETAIL_CHARS:
+        return (f"Could not ask for confirmation: review details exceed "
+                f"{MAX_DETAIL_CHARS:,} characters. Nothing was done.")
+    if not callable(run):
+        return "Could not ask for confirmation: operation is not executable. Nothing was done."
+
     if _show_cb is None:
         # No interface bound (headless, or a very early call). Refuse rather
         # than silently performing something irreversible.
