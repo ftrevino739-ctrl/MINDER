@@ -36,17 +36,17 @@ class XKiroVoiceIsolationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def collect(voice_id):
-            with patch.dict(sys.modules, {"httpx": fake_httpx}), \
-                 patch.object(provider, "_request_audio", side_effect=request), \
-                 patch.object(provider, "_decode", new=AsyncMock(return_value=b"pcm")), \
-                 patch("providers.tts_xkiro.audio.chunk", side_effect=lambda pcm: [pcm]):
-                return [piece async for piece in provider.speak(
-                    "Hello there.", voice=voice_id
-                )]
+            return [piece async for piece in provider.speak(
+                "Hello there.", voice=voice_id
+            )]
 
-        first, second = await asyncio.gather(
-            collect("voice-one"), collect("voice-two")
-        )
+        with patch.dict(sys.modules, {"httpx": fake_httpx}), \
+             patch.object(provider, "_request_audio", side_effect=request), \
+             patch.object(provider, "_decode", new=AsyncMock(return_value=b"pcm")), \
+             patch("providers.tts_xkiro.audio.chunk", side_effect=lambda pcm: [pcm]):
+            first, second = await asyncio.gather(
+                collect("voice-one"), collect("voice-two")
+            )
 
         self.assertEqual(first, [b"pcm"])
         self.assertEqual(second, [b"pcm"])
@@ -71,15 +71,15 @@ class XKiroVoiceIsolationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def collect(voice_id):
-            with patch.dict(sys.modules, {"httpx": fake_httpx}), \
-                 patch.object(provider, "_emit", side_effect=emit):
-                return [piece async for piece in provider.speak(
-                    "Hello there.", voice=voice_id
-                )]
+            return [piece async for piece in provider.speak(
+                "Hello there.", voice=voice_id
+            )]
 
-        first, second = await asyncio.gather(
-            collect("voice-one"), collect("voice-two")
-        )
+        with patch.dict(sys.modules, {"httpx": fake_httpx}), \
+             patch.object(provider, "_emit", side_effect=emit):
+            first, second = await asyncio.gather(
+                collect("voice-one"), collect("voice-two")
+            )
 
         self.assertEqual(first, [b"pcm"])
         self.assertEqual(second, [b"pcm"])
