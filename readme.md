@@ -6,7 +6,11 @@ MINDER is a Windows-first desktop assistant adapted from [Mark LVI by FatihMakes
 
 MINDER is the user's personal **Jarvis-style desktop assistant**: a Windows desktop app that listens and speaks, reasons through the LLM provider the user selected, operates supported desktop applications and browser workflows, helps with files and coding, and keeps inspectable long-term memory under the user's control. It has a text fallback, explicit approval gates for consequential actions, and a custom Liquid Glass-inspired HUD. It is not a new operating system or a browser. The product identity is **MINDER**; legacy internal names such as `JarvisUI` and `JarvisLive` remain only for code compatibility.
 
-> **Development status (2026-12-03 UTC):** the core architecture and automated regression foundations are implemented. GitHub Actions run #487 is green across Python 3.11–3.13, Windows regression and provider regression: 343 unit/safety tests passed per Python matrix job (11 expected platform/environment skips), Windows passed 343 tests (one POSIX-permission skip), and provider regression passed 137 checks. Real Windows 11 hardware acceptance, live provider/voice selection, final polish and release packaging remain open. See the [canonical MINDER product charter](MINDER_PRODUCT_CHARTER.md); CI is not proof of physical microphone, speaker or desktop acceptance.
+> **Development status (2026-12-03 UTC):** the core architecture and automated regression foundations are implemented. GitHub Actions run #490 is green across Python 3.11–3.13, Windows regression and provider regression: 345 unit/safety tests passed on Windows (one POSIX-permission skip), and provider regression passed 137 checks. The Python matrix jobs also passed. Real Windows 11 hardware acceptance, live provider/voice selection, final polish and release packaging remain open. See the [canonical MINDER product charter](MINDER_PRODUCT_CHARTER.md); CI is not proof of physical microphone, speaker or desktop acceptance.
+
+## AI architecture and built-in skills
+
+See [MINDER_SKILLS.md](MINDER_SKILLS.md) for the complete inventory of the 25 built-in tools and an explanation of how the selected LLM reasons, requests tools, receives results, and responds. The model does not directly control Windows: MINDER validates and dispatches tool calls, and consequential actions require human approval.
 
 ## Current direction
 
