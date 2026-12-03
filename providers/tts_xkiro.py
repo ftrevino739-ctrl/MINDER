@@ -61,8 +61,11 @@ class XKiroTTS:
         self._audio_cache_limit = 12 * 1024 * 1024
         self._audio_cache_lock = threading.RLock()
 
-    def _cache_key(self, text: str) -> str:
-        material = f"{self.model}\\0{self.voice_id}\\0{self.speed:.2f}\\0{text}"
+    def _cache_key(self, text: str, voice_id: str = "") -> str:
+        # Voice is a per-request choice: the registry may share this provider
+        # instance across turns, so never key another request off mutable state.
+        selected_voice = voice_id or self.voice_id
+        material = f"{self.model}\\0{selected_voice}\\0{self.speed:.2f}\\0{text}"
         return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
     def _cache_get(self, key: str):
@@ -92,22 +95,23 @@ class XKiroTTS:
             "Content-Type": "application/json",
         }
 
-    def _payload(self, text: str, fmt: str) -> dict:
+    def _payload(self, text: str, fmt: str, voice_id: str = "") -> dict:
         return {
             "model": self.model,
             "input": text,
-            "voice": self.voice_id,
+            "voice": voice_id or self.voice_id,
             "response_format": fmt,
             "speed": self.speed,
             "stream": True,
         }
 
-    async def _request_audio(self, client, text: str, fmt: str) -> bytes:
+    async def _request_audio(self, client, text: str, fmt: str,
+                             voice_id: str = "") -> bytes:
         async with client.stream(
             "POST",
             f"{API}/audio/speech",
             headers=self._headers(),
-            json=self._payload(text, fmt),
+            json=self._payload(text, fmt, voice_id),
         ) as response:
             if response.status_code >= 400:
                 body = (await response.aread()).decode("utf-8", "replace")
@@ -135,11 +139,13 @@ class XKiroTTS:
         import httpx
         from .tts_system import _split
 
-        if voice:
-            self.voice_id = voice
+        # Provider instances are cached and may serve overlapping turns.
+        # Keep a voice override local to this synthesis request; mutating
+        # self.voice_id here can make another conversation use the wrong voice.
+        selected_voice = str(voice or self.voice_id).strip()
         if not self.key:
             raise RuntimeError("No xKiro API key is set for speech synthesis.")
-        if not self.voice_id:
+        if not selected_voice:
             raise RuntimeError("Choose an xKiro voice in the provider panel.")
 
         sentences = _split((text or "").strip(), max_chars=240)
@@ -148,12 +154,12 @@ class XKiroTTS:
 
         async with httpx.AsyncClient(timeout=90.0) as client:
             for sentence in sentences:
-                cache_key = self._cache_key(sentence)
+                cache_key = self._cache_key(sentence, selected_voice)
                 pcm = self._cache_get(cache_key)
                 if pcm is None:
                     fmt = "wav"
                     try:
-                        data = await self._request_audio(client, sentence, fmt)
+                        data = await self._request_audio(client, sentence, fmt, selected_voice)
                     except _SpeechHTTPError as exc:
                         body = exc.body.lower()
                         unsupported_format = (
@@ -164,7 +170,7 @@ class XKiroTTS:
                             raise RuntimeError(_http_message(exc.status, exc.body)) from None
                         fmt = "mp3"
                         try:
-                            data = await self._request_audio(client, sentence, fmt)
+                            data = await self._request_audio(client, sentence, fmt, selected_voice)
                         except _SpeechHTTPError as mp3_exc:
                             raise RuntimeError(
                                 _http_message(mp3_exc.status, mp3_exc.body)
