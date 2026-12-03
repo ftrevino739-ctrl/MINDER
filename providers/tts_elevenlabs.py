@@ -84,8 +84,9 @@ class ElevenLabsTTS:
                                "similarity_boost": self.similarity},
         }
 
-    async def _stream_once(self, cl, text: str, fmt: str) -> AsyncIterator[bytes]:
-        url = f"{API}/text-to-speech/{self.voice_id}/stream"
+    async def _stream_once(self, cl, text: str, fmt: str,
+                           voice_id: str) -> AsyncIterator[bytes]:
+        url = f"{API}/text-to-speech/{voice_id}/stream"
         async with cl.stream("POST", url, headers=self._headers(),
                              params={"output_format": fmt},
                              json=self._payload(text)) as r:
@@ -99,11 +100,12 @@ class ElevenLabsTTS:
     async def speak(self, text: str, voice: str = "") -> AsyncIterator[bytes]:
         import httpx
 
-        if voice:
-            self.voice_id = voice
+        # Provider instances are cached and can serve overlapping turns. Keep
+        # the requested voice local rather than mutating shared configuration.
+        selected_voice = str(voice or self.voice_id).strip()
         if not self.key:
             raise RuntimeError("no ElevenLabs API key is set")
-        if not self.voice_id:
+        if not selected_voice:
             raise RuntimeError("no ElevenLabs voice is chosen")
         text = (text or "").strip()
         if not text:
@@ -112,7 +114,7 @@ class ElevenLabsTTS:
         async with httpx.AsyncClient(timeout=60.0) as cl:
             fmt = self._format or _PCM
             try:
-                async for piece in self._emit(cl, text, fmt):
+                async for piece in self._emit(cl, text, fmt, selected_voice):
                     yield piece
                 self._format = fmt
                 return
@@ -124,15 +126,16 @@ class ElevenLabsTTS:
                 else:
                     raise RuntimeError(f"{e.status} {_message(e.body)}") from None
 
-            async for piece in self._emit(cl, text, _MP3):
+            async for piece in self._emit(cl, text, _MP3, selected_voice):
                 yield piece
 
-    async def _emit(self, cl, text: str, fmt: str) -> AsyncIterator[bytes]:
+    async def _emit(self, cl, text: str, fmt: str,
+                    voice_id: str) -> AsyncIterator[bytes]:
         if fmt == _PCM:
             # Already 24 kHz mono 16-bit — exactly what the speaker wants, so it
             # goes straight through, sliced only for the interrupt granularity.
             buf = b""
-            async for piece in self._stream_once(cl, text, fmt):
+            async for piece in self._stream_once(cl, text, fmt, voice_id):
                 buf += piece
                 while len(buf) >= 2400:
                     yield buf[:2400]
@@ -142,7 +145,7 @@ class ElevenLabsTTS:
             return
 
         mp3 = b""
-        async for piece in self._stream_once(cl, text, fmt):
+        async for piece in self._stream_once(cl, text, fmt, voice_id):
             mp3 += piece
         pcm = await asyncio.to_thread(_decode_mp3, mp3)
         for piece in audio.chunk(pcm):
