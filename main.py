@@ -2423,12 +2423,9 @@ class JarvisLive:
     # ── main loop ───────────────────────────────────────────────────────────
 
     # ── Which engine holds the conversation ──────────────────────────────────
-    # Everything in this section is inert on a default install: `_engine_mode()`
-    # reads one key out of the config that is already loaded, gets "gemini", and
-    # returns before the providers package is imported. Delete the folder and
-    # the import below raises ImportError, which is caught and reported as
-    # "providers are not installed" — the assistant then runs exactly as it did
-    # before any of this existed.
+    # The provider pipeline is the default. Gemini Live is used only when the
+    # user explicitly selects it in ENGINE & PROVIDERS. Provider setup errors
+    # remain visible; MINDER never silently changes to another vendor.
     def _engine_mode(self) -> str:
         try:
             from memory.config_manager import get_provider_mode
