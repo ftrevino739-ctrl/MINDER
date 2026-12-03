@@ -71,7 +71,7 @@ class XKiroVoiceIsolationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def collect(voice_id):
-            with patch.dict(sys.modules, {"httpx": fake_httpx}), \\
+            with patch.dict(sys.modules, {"httpx": fake_httpx}), \
                  patch.object(provider, "_emit", side_effect=emit):
                 return [piece async for piece in provider.speak(
                     "Hello there.", voice=voice_id
