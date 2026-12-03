@@ -477,11 +477,10 @@ def save_plugin_enabled(
 # settings are: one config to back up, one already in .gitignore, one place a
 # user knows to look.
 #
-# The important property is what happens when nobody has configured anything.
-# `get_provider_mode()` returns "gemini" on a config that has never heard of
-# providers, and every caller checks that BEFORE importing the providers
-# package — so an ordinary install never executes a line of it. This is the
-# whole basis of the claim that the folder costs nothing when unused.
+# The provider pipeline is the default when no mode is stored. Gemini Live
+# is used only after the user explicitly selects it in ENGINE & PROVIDERS.
+# Provider setup errors must remain visible; callers must not silently switch
+# to another vendor when the chosen pipeline is missing or unavailable.
 PROVIDER_MODE_GEMINI = "gemini"      # the conversation runs on the Live API
 PROVIDER_MODE_PIPELINE = "pipeline"  # STT -> LLM -> TTS, assembled from providers
 
