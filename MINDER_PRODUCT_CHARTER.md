@@ -82,11 +82,11 @@ Primary acceptance target: **Windows 11 on the user's 8 GB RAM PC** (Ryzen 5-cla
 - Not an autonomous agent with unrestricted permission to delete, send, purchase, install, shut down or alter the user's system.
 - Not a product that silently changes model vendors, uploads microphone/screen data to an unselected provider, or fabricates completion.
 
-## 6. Current implementation reality (2026-11-28)
+## 6. Current implementation reality (2026-12-03 UTC)
 
 Implemented foundations include the Windows-first Qt desktop application, provider pipeline and live catalog plumbing, STT/TTS adapters, synthetic voice-turn regression, push-to-talk queue boundaries, explicit interruption handling, desktop/browser/file/code tools, confirmation/undo safeguards, plugin hash approvals, persistent memory, session summarization, Liquid Glass UI surfaces, read-only environment diagnostics, and CI coverage.
 
-The repository's latest verified GitHub Actions run is **#483**, commit `d91079e21d06f7a8a62d8cc5cbe84060ad821d0e`. All five jobs passed: Python 3.11, 3.12, 3.13, Windows regression, and provider regression. Windows CI also passed browser smoke tests, environment doctor, app import, Qt window construction, 125%/150% scaling smoke tests, and unit/safety tests.
+The repository's latest verified GitHub Actions run is **#487**, commit `c798a894f46eb7904c9c61981c96889d81621044`. All five jobs passed: Python 3.11, 3.12, 3.13, Windows regression, and provider regression. Each Python matrix job passed 343 unit/safety tests (11 expected platform/environment skips); Windows passed 343 tests (one POSIX-permission skip), Chromium/Firefox local smoke tests, environment doctor, app import, Qt window construction and 125%/150% scaling smoke tests; provider regression passed 137 checks. The TTS adapters now keep per-request voice overrides isolated across concurrent synthesis calls.
 
 A green CI run is not physical acceptance. The following remain open and must not be described as complete:
 
