@@ -9,7 +9,7 @@ from unittest.mock import patch
 from memory import secure_store
 
 
-class SupportedBackend:
+class WinVaultKeyring:
     __module__ = "keyring.backends.Windows"
 
     priority = 5
@@ -35,7 +35,7 @@ class SecureStoreTests(unittest.TestCase):
             values.pop((service, username), None)
 
         module = types.SimpleNamespace(
-            get_keyring=lambda: backend or SupportedBackend(),
+            get_keyring=lambda: backend or WinVaultKeyring(),
             set_password=set_password,
             get_password=get_password,
             delete_password=delete_password,
