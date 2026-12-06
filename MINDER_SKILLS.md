@@ -18,7 +18,7 @@ MINDER is an orchestration layer around a language model; it is not a model trai
 
 - **MY OWN SETUP / provider pipeline (default):** STT → selected LLM → tools → selected TTS. LLM, STT and TTS are configured independently. Text-only use does not require microphone transcription or spoken output.
 - **Gemini Live:** an optional mode selected explicitly by the user. It combines live audio, model response and tool calls in one service session.
-- The provider pipeline supports local endpoints such as Ollama/LM Studio and hosted OpenAI-compatible services. The actual models shown depend on each provider's live catalogue and configuration.
+- The provider pipeline supports local endpoints such as Ollama/LM Studio and hosted OpenAI-compatible services, plus a separate native Anthropic Messages API provider using a Claude Developer API key. The actual models shown depend on each provider's live catalogue and configuration. Anthropic uses its own tool, image and streaming protocol.
 - A provider failure does not authorize a silent switch to Gemini or another vendor. Tool calling and vision depend on the chosen model's capabilities; unsupported tools are withheld or the engine reports that the capability is unavailable.
 - On an 8 GB RAM PC, a hosted LLM is the practical starting point. Large local models are not required. Local Whisper/Piper options can consume additional RAM and may require model downloads.
 
