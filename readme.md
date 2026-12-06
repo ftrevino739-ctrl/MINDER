@@ -105,3 +105,8 @@ That suite exercises the provider pipeline with mocks and a local test server. I
 - [CC BY-NC 4.0 license](https://creativecommons.org/licenses/by-nc/4.0/)
 
 Before calling a feature complete, verify it on the target Windows machine. Never claim an action succeeded unless its result was actually observed, and require confirmation for destructive or irreversible operations.
+
+
+## Free Claude Code
+
+MINDER can use [Free Claude Code](https://github.com/Alishahryar1/free-claude-code) as an optional local provider bridge. FCC manages its own OAuth connections, provider catalogue, API keys, and model routing. Install and configure FCC separately, then select **Free Claude Code** under **MODEL & PROVIDERS** in MINDER. See [FCC integration instructions](FCC_INTEGRATION.md).

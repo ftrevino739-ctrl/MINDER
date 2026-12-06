@@ -82,7 +82,7 @@ Primary acceptance target: **Windows 11 on the user's 8 GB RAM PC** (Ryzen 5-cla
 - Not an autonomous agent with unrestricted permission to delete, send, purchase, install, shut down or alter the user's system.
 - Not a product that silently changes model vendors, uploads microphone/screen data to an unselected provider, or fabricates completion.
 
-## 6. Current implementation reality (2026-12-03 UTC)
+## 6. Current implementation reality (2026-12-06 UTC)
 
 Implemented foundations include the Windows-first Qt desktop application, provider pipeline and live catalog plumbing, STT/TTS adapters, synthetic voice-turn regression, push-to-talk queue boundaries, explicit interruption handling, desktop/browser/file/code tools, confirmation/undo safeguards, plugin hash approvals, persistent memory, session summarization, Liquid Glass UI surfaces, read-only environment diagnostics, and CI coverage.
 
@@ -97,6 +97,7 @@ A green CI run is not physical acceptance. The following remain open and must no
 - Automatic voice barge-in; current interruption is explicit user-triggered cancellation.
 - A genuine custom `Hey MINDER` ONNX model. The inherited “Hey Jarvis” model must remain disabled; no wake-word datasets or personal recordings have been downloaded and no training has started.
 - Final UI polish and display review on the target PC.
+- Free Claude Code is an optional local-process bridge. FCC owns its OAuth and provider catalog; MINDER selects its models through FCC's local API after FCC is installed and configured.
 - Release packaging, upgrade/uninstall behavior, backup/migration checks and documented release artifact.
 
 ## 7. Definition of done

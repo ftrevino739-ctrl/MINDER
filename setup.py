@@ -76,6 +76,45 @@ def _check_assets() -> None:
         )
 
 
+
+def _optional_local_runtime_menu() -> None:
+    """Offer heavyweight local runtimes individually; never install them silently."""
+    if not sys.stdin.isatty():
+        return
+    print("\nOptional local runtimes")
+    print("These are separate downloads. Model weights and Piper voices are fetched later, only when selected.")
+    print("  1) Ollama runtime (Windows, via winget)")
+    print("  2) faster-whisper (local speech recognition)")
+    print("  3) Piper TTS (local neural speech)")
+    print("  4) llama.cpp (official releases page)")
+    print("  5) Skip")
+    choice = input("Choose one number (you can run setup again later): ").strip()
+    if choice == "1":
+        if OS != "Windows":
+            print("Install Ollama from https://ollama.com/download for this operating system.")
+            return
+        winget = __import__("shutil").which("winget")
+        if not winget:
+            print("WinGet was not found. Install App Installer, then run: winget install -e --id Ollama.Ollama")
+            return
+        _run("Installing Ollama runtime", [winget, "install", "-e", "--id", "Ollama.Ollama"])
+        print("Runtime installed. Download model weights separately with: ollama pull <model>")
+    elif choice == "2":
+        _run("Installing faster-whisper", [sys.executable, "-m", "pip", "install", "faster-whisper"])
+        print("Whisper model weights are fetched when you select a model in MINDER.")
+    elif choice == "3":
+        _run("Installing Piper TTS", [sys.executable, "-m", "pip", "install", "piper-tts"])
+        print("Piper voices are fetched individually when you choose a voice.")
+    elif choice == "4":
+        import webbrowser
+        webbrowser.open("https://github.com/ggml-org/llama.cpp/releases")
+        print("Install the matching build, then configure its llama-server endpoint in MINDER.")
+    elif choice in ("", "5"):
+        print("Skipped optional local runtimes.")
+    else:
+        print("Unknown choice; optional runtimes were not installed.")
+
+
 def main() -> None:
     print(f"⚙  MINDER setup — detected OS: {OS or 'unknown'}, "
           f"Python {sys.version_info[0]}.{sys.version_info[1]}")
@@ -84,6 +123,8 @@ def main() -> None:
     # requirements.txt filters OS-specific extras by itself via pip markers.
     _run("Installing Python dependencies (OS-specific extras auto-filtered)…",
          [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
+
+    _optional_local_runtime_menu()
 
     # Chromium covers Chrome/Edge/Opera/Brave/Vivaldi; Firefox for Firefox.
     # (Safari automation additionally needs: python -m playwright install webkit)
@@ -131,7 +172,7 @@ def main() -> None:
 
     print("\n✅ Setup complete!")
     print("   1) Launch it:  python main.py")
-    print("   2) Open ENGINE & PROVIDERS and configure your preferred LLM, speech recognition and voice provider.")
+    print("   2) Open MODEL & PROVIDERS and configure your preferred LLM, speech recognition and voice provider.")
     print("   3) (Optional) Enable the optional wake-word detector from ⚙ → WAKE WORD (its pretrained phrase is still “Hey Jarvis”).")
 
 

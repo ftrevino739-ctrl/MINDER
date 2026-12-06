@@ -30,6 +30,7 @@ WHAT IS DELIBERATELY NOT HERE
 from __future__ import annotations
 
 import json
+import threading
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
@@ -47,6 +48,7 @@ from .base import DEFAULT_CAPS, Field, FunctionCall
 # on the developer's machine.
 PRESETS: dict[str, str] = {
     "Ollama":               "http://127.0.0.1:11434/v1",
+    "Free Claude Code":     "http://127.0.0.1:8082/v1",
     "LM Studio":            "http://127.0.0.1:1234/v1",
     "llama.cpp server":     "http://127.0.0.1:8080/v1",
     "vLLM":                 "http://127.0.0.1:8000/v1",
@@ -109,6 +111,10 @@ _LOCAL = {"model": "", **_LOCAL_BUDGET}
 _CLOUD = {"model": "", "max_tools": "", "max_tool_chars": ""}
 
 CATALOG = (
+    {"id": "free_claude_code", "label": "Free Claude Code",
+     "note": "local bridge; configure OAuth and providers in FCC Admin",
+     "local": True,
+     "values": {"base_url": PRESETS["Free Claude Code"], **_LOCAL}},
     {"id": "ollama",     "label": "Ollama",
      "note": "on this computer · free", "local": True,
      "values": {"base_url": PRESETS["Ollama"], **_LOCAL}},
@@ -352,6 +358,9 @@ class OpenAICompatLLM:
         self._httpx = httpx
         self.base = _normalise(cfg.get("base_url") or "")
         self.model = (cfg.get("model") or "").strip()
+        self._auto_model = self.model.casefold() in {"auto", "auto-free", "auto_free"}
+        self._resolved_auto_model = ""
+        self._auto_model_lock = threading.Lock()
         self.key = (cfg.get("api_key") or "").strip()
         self.timeout = float(cfg.get("timeout") or 60.0)
 
@@ -407,7 +416,8 @@ class OpenAICompatLLM:
 
     def _body(self, messages: list[dict], tools: list[dict] | None,
               stream: bool, temperature: float | None) -> dict:
-        body: dict[str, Any] = {"model": self.model, "messages": messages,
+        model = self._resolve_model() if self._auto_model else self.model
+        body: dict[str, Any] = {"model": model, "messages": messages,
                                 "stream": stream}
         if tools and self.caps["tools"]:
             body["tools"] = tools
@@ -512,12 +522,26 @@ class OpenAICompatLLM:
         """Fetch the endpoint's model records without throwing away metadata."""
         with self._httpx.Client(timeout=timeout,
                                 trust_env=self._trust_env) as cl:
-            r = cl.get(f"{self.base}/models", headers=self._headers())
+            host = self.base.partition("://")[2].partition("/")[0].lower()
+            endpoint = (f"{self.base}/models?view=messages"
+                        if host == "127.0.0.1:8082" else f"{self.base}/models")
+            r = cl.get(endpoint, headers=self._headers())
             r.raise_for_status()
             data = r.json()
         rows = data.get("data") if isinstance(data, dict) else data
         return [row for row in (rows or [])
                 if isinstance(row, dict) and row.get("id")]
+
+    def _resolve_model(self) -> str:
+        host = self.base.partition("://")[2].partition("/")[0].split(":")[0].lower()
+        if host != "openrouter.ai":
+            raise RuntimeError("Auto selection is supported for OpenRouter only.")
+        if self._resolved_auto_model:
+            return self._resolved_auto_model
+        with self._auto_model_lock:
+            if not self._resolved_auto_model:
+                self._resolved_auto_model = _choose_openrouter_free_model(self._model_rows(timeout=12.0))
+        return self._resolved_auto_model
 
     def models(self, timeout: float = 8.0) -> list[str]:
         """What this endpoint offers, as stable model identifiers."""
@@ -532,14 +556,20 @@ class OpenAICompatLLM:
         but label the tier before a user can select one.
         """
         rows = self._model_rows(timeout)
-        is_xkiro = (
-            self.base.partition("://")[2].partition("/")[0]
-            .split(":")[0].lower() == "api.xkiro.com"
-        )
-        options = []
+        host = self.base.partition("://")[2].partition("/")[0].lower()
+        is_xkiro = host == "api.xkiro.com"
+        is_openrouter = host == "openrouter.ai"
+        is_fcc = host == "127.0.0.1:8082"
+        options = [("auto", "Auto — best available FREE model")] if is_openrouter else []
+        if is_fcc:
+            options = [("auto", "Auto — FCC default model")]
         for row in rows:
             model_id = str(row["id"])
-            if is_xkiro:
+            if is_openrouter:
+                label = model_id + (" · FREE" if _is_free_model(row) else "")
+            elif is_fcc:
+                label = model_id
+            elif is_xkiro:
                 display = str(row.get("display_name") or model_id)
                 tier = str(row.get("access_tier") or "unknown").strip().upper()
                 label_parts = [display, tier]
