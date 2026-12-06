@@ -171,9 +171,22 @@ def main() -> int:
                 )
 
             from providers.base import Field
+            searchable_model = provider_panel._make_widget(
+                provider_id := "openai_compat@openrouter",
+                Field("model", "Model", kind="choice"),
+                "",
+            )
+            completer = searchable_model.completer()
+            if (
+                completer is None
+                or completer.filterMode() != Qt.MatchFlag.MatchContains
+                or searchable_model.lineEdit().placeholderText()
+                != "Search models or type a model ID"
+            ):
+                raise RuntimeError("Model selector is missing search and manual-ID guidance")
+
             auto_box = provider_panel._combo()
             auto_box.setEditable(True)
-            provider_id = "openai_compat@openrouter"
             model_rows = [
                 ("auto", "Auto — best available FREE model"),
                 ("deepseek/test-free", "DeepSeek test · FREE"),
