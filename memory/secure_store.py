@@ -84,8 +84,8 @@ def set_secret(service: str, username: str, secret: str) -> None:
         raise ValueError("Credential value must be a non-empty string.")
     if len(secret) > 1_000_000:
         raise ValueError("Credential value exceeds the supported size.")
-    keyring = _backend()
     service_name, account = _service(service), _username(username)
+    keyring = _backend()
     try:
         keyring.set_password(service_name, account, secret)
         stored = keyring.get_password(service_name, account)
@@ -103,9 +103,10 @@ def set_secret(service: str, username: str, secret: str) -> None:
 
 def get_secret(service: str, username: str) -> str | None:
     """Read a secret; absence is None, vault failure is an explicit error."""
+    service_name, account = _service(service), _username(username)
     keyring = _backend()
     try:
-        value = keyring.get_password(_service(service), _username(username))
+        value = keyring.get_password(service_name, account)
     except Exception:
         raise SecureStoreError(
             "The operating-system credential vault could not read this credential."
@@ -117,8 +118,8 @@ def get_secret(service: str, username: str) -> str | None:
 
 def delete_secret(service: str, username: str) -> bool:
     """Delete a secret, returning False when no matching credential exists."""
-    keyring = _backend()
     service_name, account = _service(service), _username(username)
+    keyring = _backend()
     try:
         existing = keyring.get_password(service_name, account)
         if existing is None:
