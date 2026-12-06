@@ -634,10 +634,7 @@ class OpenAICompatLLM:
         """Fetch the endpoint's model records without throwing away metadata."""
         with self._httpx.Client(timeout=timeout,
                                 trust_env=self._trust_env) as cl:
-            host = self.base.partition("://")[2].partition("/")[0].lower()
-            endpoint = (f"{self.base}/models?view=messages"
-                        if host == "127.0.0.1:8082" else f"{self.base}/models")
-            r = cl.get(endpoint, headers=self._headers())
+            r = cl.get(f"{self.base}/models", headers=self._headers())
             r.raise_for_status()
             data = r.json()
         rows = data.get("data") if isinstance(data, dict) else data
@@ -671,14 +668,11 @@ class OpenAICompatLLM:
         host = self.base.partition("://")[2].partition("/")[0].lower()
         is_xkiro = host == "api.xkiro.com"
         is_openrouter = host == "openrouter.ai"
-        is_fcc = host == "127.0.0.1:8082"
         options = [("auto", "Auto — best available FREE model")] if is_openrouter else []
         for row in rows:
             model_id = str(row["id"])
             if is_openrouter:
                 label = model_id + (" · FREE" if _is_free_model(row) else "")
-            elif is_fcc:
-                label = model_id
             elif is_xkiro:
                 display = str(row.get("display_name") or model_id)
                 tier = str(row.get("access_tier") or "unknown").strip().upper()

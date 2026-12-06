@@ -78,41 +78,63 @@ def _check_assets() -> None:
 
 
 def _optional_local_runtime_menu() -> None:
-    """Offer heavyweight local runtimes individually; never install them silently."""
+    """Offer optional local engines and speech runtimes; never install model weights silently."""
     if not sys.stdin.isatty():
         return
-    print("\nOptional local runtimes")
-    print("These are separate downloads. Model weights and Piper voices are fetched later, only when selected.")
-    print("  1) Ollama runtime (Windows, via winget)")
-    print("  2) faster-whisper (local speech recognition)")
-    print("  3) Piper TTS (local neural speech)")
-    print("  4) llama.cpp (official releases page)")
-    print("  5) Skip")
-    choice = input("Choose one number (you can run setup again later): ").strip()
-    if choice == "1":
-        if OS != "Windows":
-            print("Install Ollama from https://ollama.com/download for this operating system.")
-            return
-        winget = __import__("shutil").which("winget")
-        if not winget:
-            print("WinGet was not found. Install App Installer, then run: winget install -e --id Ollama.Ollama")
-            return
-        _run("Installing Ollama runtime", [winget, "install", "-e", "--id", "Ollama.Ollama"])
-        print("Runtime installed. Download model weights separately with: ollama pull <model>")
-    elif choice == "2":
-        _run("Installing faster-whisper", [sys.executable, "-m", "pip", "install", "faster-whisper"])
-        print("Whisper model weights are fetched when you select a model in MINDER.")
-    elif choice == "3":
-        _run("Installing Piper TTS", [sys.executable, "-m", "pip", "install", "piper-tts"])
-        print("Piper voices are fetched individually when you choose a voice.")
-    elif choice == "4":
-        import webbrowser
-        webbrowser.open("https://github.com/ggml-org/llama.cpp/releases")
-        print("Install the matching build, then configure its llama-server endpoint in MINDER.")
-    elif choice in ("", "5"):
+    import shutil
+    import webbrowser
+
+    print("\nOptional local runtimes — choose several numbers separated by commas.")
+    print("Runtime installers and Python speech engines are separate from model weights.")
+    print("Model weights and Piper voices are always selected and downloaded individually.")
+    print("  1) Ollama runtime (Windows: WinGet; other OS: official download page)")
+    print("  2) LM Studio (official download page)")
+    print("  3) Jan (official download page)")
+    print("  4) llama.cpp / llama-server (official releases)")
+    print("  5) faster-whisper (local speech recognition, CPU)")
+    print("  6) Piper TTS (local neural speech)")
+    print("  7) Skip")
+    raw = input("Selections [7]: ").strip() or "7"
+    try:
+        choices = {int(part.strip()) for part in raw.split(",") if part.strip()}
+    except ValueError:
+        print("Invalid selection. Skipping optional runtimes.")
+        return
+    if 7 in choices or not choices:
         print("Skipped optional local runtimes.")
-    else:
-        print("Unknown choice; optional runtimes were not installed.")
+        return
+
+    pages = {
+        1: ("Ollama", "https://ollama.com/download"),
+        2: ("LM Studio", "https://lmstudio.ai/"),
+        3: ("Jan", "https://jan.ai/"),
+        4: ("llama.cpp", "https://github.com/ggml-org/llama.cpp/releases"),
+    }
+    for choice in sorted(choices):
+        if choice == 1 and OS == "Windows" and shutil.which("winget"):
+            try:
+                _run("Installing Ollama runtime", [shutil.which("winget"), "install", "-e", "--id", "Ollama.Ollama"])
+            except subprocess.CalledProcessError:
+                print("Ollama installation failed. Retry from https://ollama.com/download.")
+        elif choice in pages:
+            name, url = pages[choice]
+            print(f"\n{name}: opening official installer page.")
+            webbrowser.open(url)
+        elif choice == 5:
+            try:
+                _run("Installing faster-whisper", [sys.executable, "-m", "pip", "install", "faster-whisper"])
+            except subprocess.CalledProcessError:
+                print("faster-whisper installation failed; retry with: python -m pip install faster-whisper")
+        elif choice == 6:
+            try:
+                _run("Installing Piper TTS", [sys.executable, "-m", "pip", "install", "piper-tts"])
+            except subprocess.CalledProcessError:
+                print("Piper installation failed; retry with: python -m pip install piper-tts")
+        elif choice not in range(1, 7):
+            print(f"Unknown selection: {choice}")
+    print("\nLocal model weights are not bundled. Download only the model you choose.")
+    print("Examples: ollama pull qwen2.5:3b or ollama pull llama3.2:3b.")
+    print("Piper voice files are downloaded one voice at a time from TTS settings.")
 
 
 def main() -> None:

@@ -7,6 +7,13 @@ class DirectProviderCatalogTests(unittest.TestCase):
     def test_free_claude_code_is_not_a_minder_provider(self):
         self.assertNotIn("free_claude_code", {row["id"] for row in CATALOG})
 
+    def test_catalog_has_no_legacy_fcc_local_proxy(self):
+        import inspect
+        import providers.llm_openai as adapter
+        source = inspect.getsource(adapter)
+        self.assertNotIn("127.0.0.1:8082", source)
+        self.assertNotIn("is_fcc", source)
+
     def test_direct_provider_catalog_has_unique_ids(self):
         ids = [row["id"] for row in CATALOG]
         self.assertEqual(len(ids), len(set(ids)))
