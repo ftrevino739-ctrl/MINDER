@@ -29,8 +29,10 @@ WHAT IS DELIBERATELY NOT HERE
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import threading
+from urllib.parse import urlsplit
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
@@ -344,8 +346,48 @@ def _is_own_hardware(url: str) -> bool:
 
 
 def _is_loopback(url: str) -> bool:
-    host = url.partition("://")[2].partition("/")[0].partition(":")[0].lower()
-    return host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.")
+    try:
+        host = (urlsplit(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_transport(url: str, api_key: str = "") -> None:
+    """Reject malformed endpoints and never send a bearer key over remote HTTP.
+
+    Plain HTTP remains available for local model servers on loopback. A private
+    LAN endpoint without a key is still allowed for self-hosted deployments,
+    but it must use HTTPS before MINDER sends an Authorization credential.
+    """
+    if not url:
+        return
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        # Accessing .port validates malformed/out-of-range port numbers.
+        _port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid provider address: {exc}") from None
+
+    if parsed.scheme.lower() not in ("http", "https") or not host:
+        raise ValueError("Provider address must be a valid HTTP or HTTPS URL.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(
+            "Do not put credentials in the provider URL; use the API key field.")
+    if parsed.query or parsed.fragment:
+        raise ValueError(
+            "Provider addresses cannot contain query strings or fragments.")
+
+    if api_key and parsed.scheme.lower() == "http" and not _is_loopback(url):
+        raise ValueError(
+            "Refusing to send an API key over plain HTTP to a remote endpoint. "
+            "Use HTTPS, or a loopback address for a local model server.")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -469,11 +511,12 @@ class OpenAICompatLLM:
 
         self._httpx = httpx
         self.base = _normalise(cfg.get("base_url") or "")
+        self.key = (cfg.get("api_key") or "").strip()
+        _validate_transport(self.base, self.key)
         self.model = (cfg.get("model") or "").strip()
         self._auto_model = self.model.casefold() in {"auto", "auto-free", "auto_free"}
         self._resolved_auto_model = ""
         self._auto_model_lock = threading.Lock()
-        self.key = (cfg.get("api_key") or "").strip()
         self.timeout = float(cfg.get("timeout") or 60.0)
 
         # A budget on a model running on your own hardware, unless the user
