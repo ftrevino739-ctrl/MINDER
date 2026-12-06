@@ -3191,7 +3191,7 @@ class ProvidersOverlay(_HudOverlay):
         # It is offered only while the real OpenRouter catalog entry is enabled.
         featured = (
             ("Auto", "openrouter", "auto"),
-            ("OpenRouter", "openrouter", ""),
+            ("OpenRouter", "openrouter", "manual"),
             ("Ollama", "ollama", ""),
             ("llama.cpp", "llama.cpp", ""),
             ("LM Studio", "lm studio", ""),
@@ -3214,8 +3214,10 @@ class ProvidersOverlay(_HudOverlay):
                 and (
                     selected_model == "auto"
                     if model == "auto"
-                    else not (
-                        service_label == "openrouter" and selected_model == "auto"
+                    else (
+                        selected_model != "auto"
+                        if model == "manual"
+                        else True
                     )
                 )
             )
@@ -3247,7 +3249,9 @@ class ProvidersOverlay(_HudOverlay):
             button.clicked.connect(
                 lambda _=False, target=target_sid, preset=model:
                     self._quick_select_provider(
-                        slot, target, model=preset if preset else None
+                        slot, target,
+                        model=("" if preset == "manual" else preset)
+                        if preset else None,
                     )
             )
             row.addWidget(button)
@@ -3286,6 +3290,10 @@ class ProvidersOverlay(_HudOverlay):
             elif keep:
                 # Editable model fields deliberately allow custom model IDs.
                 box.setCurrentText(str(keep))
+            elif pid.endswith("@openrouter"):
+                # Auto is an explicit choice, not an invisible default. With
+                # no saved model, prefer the first real model when available.
+                box.setCurrentIndex(1 if items else -1)
         finally:
             box.blockSignals(previous)
 
@@ -3656,6 +3664,9 @@ class ProvidersOverlay(_HudOverlay):
                     w.addItem(str(value), str(value))
                     j = w.count() - 1
                 w.setCurrentIndex(j)
+            elif f.key == "model" and pid.endswith("@openrouter"):
+                # Leave Auto unselected until the person explicitly chooses it.
+                w.setCurrentIndex(-1)
             return w
         if f.kind == "bool":
             w = self._combo()
