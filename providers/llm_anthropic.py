@@ -269,7 +269,9 @@ class AnthropicMessagesLLM:
     def _headers(self) -> dict:
         return {
             "content-type": "application/json",
-            "authorization": f"Bearer {self.key}",
+            # Developer API keys use x-api-key. Bearer Authorization is for
+            # OAuth access tokens and must not be used for an API key.
+            "x-api-key": self.key,
             "anthropic-version": _API_VERSION,
         }
 
