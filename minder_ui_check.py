@@ -23,7 +23,7 @@ def main() -> int:
     from ui import (
         AudioDeviceOverlay, ClipboardPanel, ConfirmBanner, CustomizeOverlay,
         JarvisUI, MemoryOverlay, PluginManagerOverlay, PluginSettingsOverlay,
-        RemoteKeyOverlay, _CameraPreview,
+        ProvidersOverlay, RemoteKeyOverlay, _CameraPreview,
     )
 
     ui = None
@@ -130,6 +130,71 @@ def main() -> int:
         import memory.config_manager as config_manager
         import memory.memory_manager as memory_manager
 
+        # Exercise the real Model & Providers overlay with empty config fixtures.
+        # Provider prefetch hooks are disabled here so this is a strictly
+        # offline UI construction test, not a device or endpoint probe.
+        import importlib
+        from providers import registry
+        for kind in ("stt", "llm", "tts"):
+            for declaration in registry.discover(kind):
+                module = importlib.import_module(
+                    f"providers.{declaration['_module']}"
+                )
+                if hasattr(module, "prefetch"):
+                    module.prefetch = lambda _callback: None
+
+        provider_panel = None
+        with (
+            patch.object(config_manager, "get_provider_mode",
+                         return_value="pipeline"),
+            patch.object(config_manager, "get_pipeline", return_value={}),
+            patch.object(config_manager, "get_provider_config", return_value={}),
+            patch.object(config_manager, "get_sidecar_provider", return_value=""),
+            patch.object(config_manager, "get_coding_provider", return_value=""),
+            patch.object(config_manager, "get_sidecar_first", return_value=False),
+        ):
+            provider_panel = ProvidersOverlay(parent=window.centralWidget())
+            pills = {
+                button.text()
+                for button in provider_panel.findChildren(__import__(
+                    "PyQt6.QtWidgets", fromlist=["QPushButton"]
+                ).QPushButton)
+            }
+            required_pills = {
+                "Auto", "OpenRouter", "Ollama", "llama.cpp", "LM Studio",
+                "OpenAI", "Anthropic", "ChatGPT",
+            }
+            if not required_pills.issubset(pills):
+                raise RuntimeError(
+                    "Model & Providers is missing quick picks: "
+                    + ", ".join(sorted(required_pills - pills))
+                )
+
+            from providers.base import Field
+            auto_box = provider_panel._combo()
+            auto_box.setEditable(True)
+            provider_id = "openai_compat@openrouter"
+            provider_panel._populate_model_combo(
+                provider_id, auto_box, [("deepseek/test-free", "DeepSeek test")],
+                "auto",
+            )
+            if (auto_box.currentData() != "auto"
+                    or not auto_box.currentText().startswith("Auto")):
+                raise RuntimeError("OpenRouter Auto did not keep its display label/data")
+            provider_panel._edits[provider_id] = {
+                "model": (auto_box, Field("model", "Model", kind="choice"))
+            }
+            provider_panel._hidden[provider_id] = set()
+            if provider_panel._values(provider_id).get("model") != "auto":
+                raise RuntimeError("OpenRouter Auto did not persist its stable model ID")
+            auto_box.setEditText("custom/model-id")
+            if provider_panel._values(provider_id).get("model") != "custom/model-id":
+                raise RuntimeError("Editable model selector lost a manually typed model ID")
+
+            provider_panel.close()
+            provider_panel.deleteLater()
+            provider_panel = None
+
         with (
             patch.object(audio_devices, "list_devices", return_value=[]),
             patch.object(audio_devices, "get_output_volume", return_value=None),
@@ -176,6 +241,7 @@ def main() -> int:
         print("[OK] Minimum/default window layouts: non-overlapping")
         print("[OK] Queued state update: delivered")
         print("[OK] Nine glass overlays: constructed with safe fixtures")
+        print("[OK] Model & Providers quick picks and OpenRouter Auto: constructed")
         print("RESULT: MINDER DESKTOP UI STARTUP PASSED")
         return 0
     finally:
