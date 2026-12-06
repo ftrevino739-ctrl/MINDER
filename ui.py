@@ -3093,18 +3093,7 @@ class ProvidersOverlay(_HudOverlay):
             return
         box = entry[0]
         keep = box.currentData() or box.currentText()
-        previous = box.blockSignals(True)
-        try:
-            box.clear()
-            for value, label in items:
-                box.addItem(str(label), str(value))
-            j = box.findData(keep)
-            if j >= 0:
-                box.setCurrentIndex(j)
-            elif keep:
-                box.setCurrentText(keep)
-        finally:
-            box.blockSignals(previous)
+        self._populate_model_combo(pid, box, items, keep)
         self._say(pid, f"{len(items)} model{'s' if len(items) != 1 else ''} "
                        f"found on this server — pick one above.", C.TEXT_DIM)
 
@@ -3177,6 +3166,123 @@ class ProvidersOverlay(_HudOverlay):
         """)
         b.clicked.connect(slot)
         return b
+
+    def _provider_pills(self, slot: str, selected_sid: str) -> QHBoxLayout:
+        """Compact shortcuts for common, actually-enabled LLM services.
+
+        The full catalogue remains available in the selector below. The quick
+        row is only a second way to choose those same service IDs; it never
+        invents an adapter or bypasses the registry's enabled checks.
+        """
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        if slot != "llm":
+            return row
+
+        services = {}
+        for provider_id, entry_id, entry, _decl in self._catalog(slot):
+            if entry.get("enabled") is False:
+                continue
+            label = " ".join(str(entry.get("label") or "").casefold().split())
+            services[label] = self._sid(provider_id, entry_id)
+
+        # Auto is an OpenRouter model-selection mode, not a separate vendor.
+        # It is offered only while the real OpenRouter catalog entry is enabled.
+        featured = (
+            ("Auto", "openrouter", "auto"),
+            ("OpenRouter", "openrouter", ""),
+            ("Ollama", "ollama", ""),
+            ("llama.cpp", "llama.cpp", ""),
+            ("LM Studio", "lm studio", ""),
+            ("OpenAI", "openai api", ""),
+            ("Anthropic", "anthropic — messages api", ""),
+            ("ChatGPT", "chatgpt — sign in with chatgpt", ""),
+        )
+        selected_model = ""
+        if selected_sid:
+            selected_model = str(
+                self._provider_values_snapshot(selected_sid).get("model") or ""
+            ).strip().casefold()
+
+        for label, service_label, model in featured:
+            target_sid = services.get(service_label)
+            if not target_sid:
+                continue
+            active = (
+                selected_sid == target_sid
+                and ((selected_model == "auto") if model == "auto" else
+                     (selected_model != "auto"))
+            )
+            button = QPushButton(label)
+            button.setCheckable(True)
+            button.setChecked(active)
+            button.setFixedHeight(28)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            )
+            button.setFont(QFont(
+                "Segoe UI", 8,
+                QFont.Weight.DemiBold if active else QFont.Weight.Normal
+            ))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet(f"""
+                QPushButton {{
+                    background: {C.PRI_GHO if active else 'rgba(255,255,255,8)'};
+                    color: {C.PRI if active else C.TEXT_MED};
+                    border: 1px solid {C.PRI_DIM if active else C.BORDER};
+                    border-radius: 12px;
+                    padding: 0 9px;
+                }}
+                QPushButton:hover {{
+                    border-color: {C.BORDER_B};
+                    color: {C.TEXT};
+                }}
+            """)
+            button.clicked.connect(
+                lambda _=False, target=target_sid, preset=model:
+                    self._quick_select_provider(
+                        slot, target, model=preset if preset else None
+                    )
+            )
+            row.addWidget(button)
+
+        row.addStretch(1)
+        return row
+
+    def _quick_select_provider(
+        self, slot: str, service_id: str, *, model: str | None = None
+    ) -> None:
+        """Apply a quick-pick using the same save path as the service selector."""
+        self._remember_edits()
+        self._pipe[slot] = service_id
+        if service_id:
+            self._apply_entry(slot, service_id)
+            if model is not None:
+                from memory.config_manager import save_provider_config
+                save_provider_config(service_id, {"model": model})
+            self._fetch_models(service_id)
+        QTimer.singleShot(0, self._rebuild_body)
+
+    def _populate_model_combo(
+        self, pid: str, box: QComboBox, items: list, keep: str
+    ) -> None:
+        """Replace discovered models while preserving manual and Auto choices."""
+        previous = box.blockSignals(True)
+        try:
+            box.clear()
+            if pid.endswith("@openrouter"):
+                box.addItem("Auto — best available free model", "auto")
+            for value, label in items:
+                box.addItem(str(label), str(value))
+            selected = box.findData(keep) if keep else -1
+            if selected >= 0:
+                box.setCurrentIndex(selected)
+            elif keep:
+                # Editable model fields deliberately allow custom model IDs.
+                box.setCurrentText(str(keep))
+        finally:
+            box.blockSignals(previous)
 
     # ── catalog ──────────────────────────────────────────────────────────────
     def _catalog(self, kind: str) -> list[tuple[str, str, dict, dict]]:
@@ -3362,8 +3468,12 @@ class ProvidersOverlay(_HudOverlay):
                 note = (note + " · needs install").strip(" ·")
             return f"{label}{'   —  ' + note if note else ''}"
 
-        box = self._service_combo(slot, ("— not set —", ""), fmt)
         sid = self._pipe.get(slot, "")
+        if slot == "llm":
+            lay.addWidget(self._label("PROVIDER SELECTION", 7, C.TEXT_DIM, bold=True))
+            lay.addLayout(self._provider_pills(slot, sid))
+            lay.addWidget(self._label("MORE SERVICES", 7, C.TEXT_DIM))
+        box = self._service_combo(slot, ("— not set —", ""), fmt)
         self._select(box, sid)
         box.currentIndexChanged.connect(
             lambda _i, s=slot, b=box: self._slot_changed(s, b))
@@ -3390,14 +3500,8 @@ class ProvidersOverlay(_HudOverlay):
 
     def _slot_changed(self, slot: str, box: QComboBox) -> None:
         sid = box.currentData() or ""
-        self._remember_edits()
-        self._pipe[slot] = sid
-        if sid:
-            # Applying the shortcut is the entire point of the catalog: pick
-            # Ollama and the address is already right.
-            self._apply_entry(slot, sid)
-            self._fetch_models(sid)
-        QTimer.singleShot(0, self._rebuild_body)
+        # Quick pills and the complete catalogue share one selection path.
+        self._quick_select_provider(slot, sid)
 
     def _fields_into(self, lay, slot: str, sid: str) -> None:
         from dataclasses import replace
@@ -3456,6 +3560,12 @@ class ProvidersOverlay(_HudOverlay):
             if f.key == "api_key" and entry.get("local") is False:
                 f = replace(f, required=True,
                             hint=f"Needed — create one in your {entry['label']} account")
+            if f.key == "model" and sid.endswith("@openrouter"):
+                f = replace(
+                    f,
+                    hint=("Choose Auto to select a confirmed free OpenRouter model, "
+                          "or choose/type a model ID yourself."),
+                )
             if f.key == "backend":
                 carried[f.key] = (self._line(
                     str(entry.get("values", {}).get("backend")
@@ -3468,8 +3578,9 @@ class ProvidersOverlay(_HudOverlay):
                 shown[f.key] = (w, f)
 
         for _key, (w, f) in shown.items():
+            field_label = "MODEL SELECTION" if f.key == "model" else f.label
             lay.addWidget(self._label(
-                f.label + ("" if f.required else "   (optional)"), 7, C.TEXT_DIM))
+                field_label + ("" if f.required else "   (optional)"), 7, C.TEXT_DIM))
             lay.addWidget(w)
             # A text box already shows its hint as placeholder text. Adding the
             # label as well printed every hint twice, which is how the panel
@@ -3527,6 +3638,8 @@ class ProvidersOverlay(_HudOverlay):
             choices = list(self._live_choices(pid, f.key) or f.choices)
             if not f.required:
                 w.addItem("— default —", "")
+            if f.key == "model" and pid.endswith("@openrouter"):
+                w.addItem("Auto — best available free model", "auto")
             for c in choices:
                 w.addItem(str(c), str(c))
             w.setEditable(f.key in ("base_url", "model", "voice_id"))
@@ -3712,8 +3825,19 @@ class ProvidersOverlay(_HudOverlay):
         stored = self._get_cfg(pid)
         for key, (w, _f) in self._edits.get(pid, {}).items():
             if isinstance(w, QComboBox):
-                value = (w.currentText().strip() if w.isEditable()
-                         else (w.currentData() or ""))
+                if w.isEditable():
+                    text = w.currentText().strip()
+                    index = w.currentIndex()
+                    # Editable combos support both catalogue labels with stable
+                    # data IDs and arbitrary model IDs typed by the user.
+                    if index >= 0 and text == w.itemText(index):
+                        value = w.itemData(index)
+                        if value is None:
+                            value = text
+                    else:
+                        value = text
+                else:
+                    value = w.currentData() or ""
             else:
                 value = w.text().strip()
             # A field nobody can see must never blank out a setting that has
@@ -3900,15 +4024,7 @@ class ProvidersOverlay(_HudOverlay):
             return
 
         keep = box.currentData() or box.currentText()
-        previous = box.blockSignals(True)
-        try:
-            box.clear()
-            for value, label in items:
-                box.addItem(str(label), str(value))
-            selected = box.findData(keep)
-            box.setCurrentIndex(selected if selected >= 0 else 0)
-        finally:
-            box.blockSignals(previous)
+        self._populate_model_combo(pid, box, items, keep)
         self._say(pid, f"  {len(items)} available — pick one above.", C.GREEN)
 
     def _install(self, pid: str) -> None:
