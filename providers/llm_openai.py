@@ -561,8 +561,6 @@ class OpenAICompatLLM:
         is_openrouter = host == "openrouter.ai"
         is_fcc = host == "127.0.0.1:8082"
         options = [("auto", "Auto — best available FREE model")] if is_openrouter else []
-        if is_fcc:
-            options = [("auto", "Auto — FCC default model")]
         for row in rows:
             model_id = str(row["id"])
             if is_openrouter:
