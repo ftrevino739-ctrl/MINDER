@@ -1,4 +1,5 @@
 import unittest
+from urllib.parse import urlsplit
 
 from providers.llm_openai import CATALOG, PRESETS, _choose_openrouter_free_model, _is_free_model
 
@@ -43,6 +44,21 @@ class DirectProviderCatalogTests(unittest.TestCase):
         rows = {row["id"]: row for row in CATALOG}
         for provider_id in ("ollama", "lmstudio", "llamacpp", "vllm", "jan"):
             self.assertTrue(rows[provider_id]["local"])
+
+    def test_remote_catalog_endpoints_require_https(self):
+        # Hosted requests carry API credentials in Authorization headers.
+        # Local runtimes may use HTTP on loopback; remote catalog entries may not.
+        for row in CATALOG:
+            if row.get("local") is not False:
+                continue
+            endpoint = str((row.get("values") or {}).get("base_url") or "").strip()
+            if not endpoint:
+                continue
+            self.assertEqual(
+                urlsplit(endpoint).scheme,
+                "https",
+                f"{row['id']} would send credentials over a non-HTTPS endpoint",
+            )
 
     def test_openrouter_auto_selects_only_confirmed_free_models(self):
         rows = [
