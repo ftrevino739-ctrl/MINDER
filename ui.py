@@ -3664,6 +3664,18 @@ class ProvidersOverlay(_HudOverlay):
             w.setEditable(f.key in ("base_url", "model", "voice_id"))
             if w.isEditable():
                 w.lineEdit().setStyleSheet(f"color: {C.TEXT}; background: transparent;")
+            if f.key == "model":
+                # Search the live catalogue by any part of the label while
+                # keeping free-form model IDs available in the same field.
+                w.setMaxVisibleItems(12)
+                w.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                completer = w.completer()
+                if completer is not None:
+                    completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+                    completer.setFilterMode(Qt.MatchFlag.MatchContains)
+                w.lineEdit().setPlaceholderText(
+                    "Search models or type a model ID"
+                )
             if value:
                 j = w.findData(str(value))
                 if j < 0:
