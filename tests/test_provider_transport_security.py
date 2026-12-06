@@ -12,12 +12,16 @@ from providers.llm_openai import (
 
 class ProviderTransportSecurityTests(unittest.TestCase):
     def test_loopback_http_with_api_key_is_allowed_for_local_runtime(self):
-        provider = OpenAICompatLLM({
-            "base_url": "http://127.0.0.1:11434/v1",
-            "api_key": "local-test-key",
-        })
-        self.assertTrue(_is_loopback(provider.base))
-        self.assertEqual(provider.key, "local-test-key")
+        url = "http://127.0.0.1:11434/v1"
+        self.assertTrue(_is_loopback(url))
+        _validate_transport(url, "local-test-key")
+
+    def test_constructor_rejects_remote_http_credentials_before_client_import(self):
+        with self.assertRaisesRegex(ValueError, "plain HTTP"):
+            OpenAICompatLLM({
+                "base_url": "http://model.example.test/v1",
+                "api_key": "test-secret",
+            })
 
     def test_ipv6_loopback_is_recognised(self):
         self.assertTrue(_is_loopback("http://[::1]:11434/v1"))

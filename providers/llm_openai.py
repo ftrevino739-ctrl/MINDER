@@ -507,12 +507,15 @@ class OpenAICompatLLM:
     """Speaks to anything that serves /v1/chat/completions."""
 
     def __init__(self, cfg: dict):
+        self.base = _normalise(cfg.get("base_url") or "")
+        self.key = (cfg.get("api_key") or "").strip()
+        # Refuse unsafe transport before importing or initialising the HTTP
+        # client. This keeps validation usable in minimal diagnostics/tests.
+        _validate_transport(self.base, self.key)
+
         import httpx  # inside the factory path — never at module scope
 
         self._httpx = httpx
-        self.base = _normalise(cfg.get("base_url") or "")
-        self.key = (cfg.get("api_key") or "").strip()
-        _validate_transport(self.base, self.key)
         self.model = (cfg.get("model") or "").strip()
         self._auto_model = self.model.casefold() in {"auto", "auto-free", "auto_free"}
         self._resolved_auto_model = ""
