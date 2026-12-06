@@ -3222,8 +3222,9 @@ class ProvidersOverlay(_HudOverlay):
                 )
             )
             button = QPushButton(label)
-            button.setCheckable(True)
-            button.setChecked(active)
+            # State is represented by the selected style; buttons are actions,
+            # not independent toggles that can leave several choices active.
+            button.setCheckable(False)
             button.setFixedHeight(28)
             button.setSizePolicy(
                 QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
