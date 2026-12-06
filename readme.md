@@ -107,6 +107,11 @@ That suite exercises the provider pipeline with mocks and a local test server. I
 Before calling a feature complete, verify it on the target Windows machine. Never claim an action succeeded unless its result was actually observed, and require confirmation for destructive or irreversible operations.
 
 
-## Free Claude Code
 
-MINDER can use [Free Claude Code](https://github.com/Alishahryar1/free-claude-code) as an optional local provider bridge. FCC manages its own OAuth connections, provider catalogue, API keys, and model routing. Install and configure FCC separately, then select **Free Claude Code** under **MODEL & PROVIDERS** in MINDER. See [FCC integration instructions](FCC_INTEGRATION.md).
+## Direct model providers
+
+MINDER's **MODEL & PROVIDERS** catalogue contains direct connections to local OpenAI-compatible servers and hosted OpenAI-compatible APIs. Choose a provider, enter its own API key when required, then refresh the model list. MINDER calls the selected provider directly; Free Claude Code is not a MINDER provider or required runtime.
+
+See [the direct provider catalogue and compatibility notes](PROVIDER_CATALOG.md). The catalogue currently includes local Ollama, LM Studio, llama.cpp, vLLM and Jan, plus OpenRouter, OpenAI API, xAI, DeepSeek, Mistral, NVIDIA NIM, Groq, Together AI and the additional gateways listed in that document.
+
+**Authentication status:** direct API-key and local endpoint connections are supported by the OpenAI-compatible adapter. FCC's OpenAI/ChatGPT subscription OAuth and GitHub Copilot OAuth are separate connected-account flows; they are not the same as OpenAI API keys or GitHub tokens. Those two native OAuth adapters are not yet implemented in MINDER and are not presented as working connections. Anthropic Messages, Vertex AI ADC, Amazon Bedrock signing, Azure deployment configuration and Cloudflare account-scoped routing also need dedicated adapters before they can be advertised as supported.

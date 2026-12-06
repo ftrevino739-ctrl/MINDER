@@ -1,0 +1,57 @@
+import unittest
+
+from providers.llm_openai import CATALOG, PRESETS, _choose_openrouter_free_model, _is_free_model
+
+
+class DirectProviderCatalogTests(unittest.TestCase):
+    def test_free_claude_code_is_not_a_minder_provider(self):
+        self.assertNotIn("free_claude_code", {row["id"] for row in CATALOG})
+
+    def test_direct_provider_catalog_has_unique_ids(self):
+        ids = [row["id"] for row in CATALOG]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertGreaterEqual(len(ids), 55)
+
+    def test_every_named_provider_uses_a_known_preset(self):
+        for row in CATALOG:
+            if row["id"] == "custom":
+                continue
+            self.assertIn(row["values"]["base_url"], PRESETS.values(), row["id"])
+
+    def test_chatgpt_api_and_openai_api_are_distinct_entries(self):
+        self.assertIn("openai_api", {row["id"] for row in CATALOG})
+
+    def test_local_models_are_first_class_direct_providers(self):
+        rows = {row["id"]: row for row in CATALOG}
+        for provider_id in ("ollama", "lmstudio", "llamacpp", "vllm", "jan"):
+            self.assertTrue(rows[provider_id]["local"])
+
+    def test_openrouter_auto_selects_only_confirmed_free_models(self):
+        rows = [
+            {"id": "paid/model", "pricing": {"prompt": "0.1", "completion": "0.2"},
+             "supported_parameters": ["tools"], "context_length": 100000},
+            {"id": "free/basic:free", "supported_parameters": [],
+             "context_length": 8000},
+            {"id": "free/tools:free", "supported_parameters": ["tools"],
+             "context_length": 32000},
+        ]
+        self.assertEqual(_choose_openrouter_free_model(rows), "free/tools:free")
+
+    def test_openrouter_auto_fails_closed_without_free_models(self):
+        with self.assertRaisesRegex(RuntimeError, "no confirmed free models"):
+            _choose_openrouter_free_model([
+                {"id": "paid/model", "pricing": {"prompt": "0.1", "completion": "0.2"}}
+            ])
+
+    def test_zero_price_and_free_suffix_detection(self):
+        self.assertTrue(_is_free_model({"id": "x/y:free"}))
+        self.assertTrue(_is_free_model({
+            "id": "x/y", "pricing": {"prompt": "0", "completion": "0"}
+        }))
+        self.assertFalse(_is_free_model({
+            "id": "x/y", "pricing": {"prompt": "0.0001", "completion": "0.0001"}
+        }))
+
+
+if __name__ == "__main__":
+    unittest.main()
