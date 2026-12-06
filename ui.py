@@ -3280,7 +3280,8 @@ class ProvidersOverlay(_HudOverlay):
         previous = box.blockSignals(True)
         try:
             box.clear()
-            if pid.endswith("@openrouter"):
+            has_auto = any(str(value) == "auto" for value, _label in items)
+            if pid.endswith("@openrouter") and not has_auto:
                 box.addItem("Auto — best available free model", "auto")
             for value, label in items:
                 box.addItem(str(label), str(value))
@@ -3292,8 +3293,13 @@ class ProvidersOverlay(_HudOverlay):
                 box.setCurrentText(str(keep))
             elif pid.endswith("@openrouter"):
                 # Auto is an explicit choice, not an invisible default. With
-                # no saved model, prefer the first real model when available.
-                box.setCurrentIndex(1 if items else -1)
+                # no saved model, prefer the first actual model when available.
+                first_model = next(
+                    (i for i in range(box.count())
+                     if box.itemData(i) not in (None, "", "auto")),
+                    -1,
+                )
+                box.setCurrentIndex(first_model)
         finally:
             box.blockSignals(previous)
 
