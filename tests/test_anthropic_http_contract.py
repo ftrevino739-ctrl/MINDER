@@ -98,7 +98,7 @@ def make_adapter(response):
 
 
 class AnthropicHttpContractTests(unittest.TestCase):
-    def test_complete_sends_native_tools_and_bearer_auth(self):
+    def test_complete_sends_native_tools_and_api_key_auth(self):
         response = FakeResponse({
             "content": [
                 {"type": "text", "text": "Opening it."},
@@ -129,9 +129,10 @@ class AnthropicHttpContractTests(unittest.TestCase):
         method, url, request = calls[0]
         self.assertEqual((method, url), (
             "POST", "https://api.anthropic.com/v1/messages"))
-        self.assertEqual(request["headers"]["authorization"],
-                         "Bearer test-api-key-never-sent-to-network")
-        self.assertNotIn("x-api-key", request["headers"])
+        self.assertEqual(request["headers"]["x-api-key"],
+                         "test-api-key-never-sent-to-network")
+        self.assertNotIn("authorization", request["headers"])
+        self.assertNotIn("bearer", request["headers"])
         self.assertEqual(request["headers"]["anthropic-version"], "2023-06-01")
         self.assertFalse(request["json"]["stream"])
         self.assertEqual(request["json"]["max_tokens"], 2048)
