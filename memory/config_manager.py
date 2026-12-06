@@ -15,6 +15,46 @@ CONFIG_FILE = CONFIG_DIR / "api_keys.json"
 
 def ensure_config_dir() -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    # Provider credentials share this file with other settings. On POSIX,
+    # restrict the containing directory to the current user where supported.
+    if os.name != "nt":
+        try:
+            os.chmod(CONFIG_DIR, 0o700)
+        except OSError:
+            pass
+
+
+def _write_config(data: dict, indent: int = 4) -> None:
+    """Atomically persist configuration and restrict POSIX file permissions.
+
+    This reduces accidental disclosure and protects against truncated JSON if
+    the process exits during a write. It is not encryption: users should still
+    protect their OS account and backups.
+    """
+    ensure_config_dir()
+    payload = json.dumps(data, indent=indent) + "\n"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=CONFIG_DIR,
+            prefix=f".{CONFIG_FILE.name}.", suffix=".tmp", delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            if os.name != "nt":
+                os.chmod(temporary, 0o600)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, CONFIG_FILE)
+        temporary = None
+        if os.name != "nt":
+            os.chmod(CONFIG_FILE, 0o600)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 def config_exists() -> bool:
     return CONFIG_FILE.exists()
@@ -31,10 +71,7 @@ def save_api_keys(gemini_api_key: str) -> None:
 
     data["gemini_api_key"] = gemini_api_key.strip()
 
-    CONFIG_FILE.write_text(
-        json.dumps(data, indent=2),
-        encoding="utf-8"
-    )
+    _write_config(data, indent=2)
 
 def load_api_keys() -> dict:
     if not CONFIG_FILE.exists():
@@ -74,7 +111,7 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
             data = {}
     data["assistant_name"] = assistant_name.strip() or "MINDER"
     data["user_name"] = user_name.strip()
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
 
 
 # ── Assistant voice ──────────────────────────────────────────────────────────
@@ -103,7 +140,7 @@ def save_voice(voice_name: str) -> None:
             data = {}
     v = (voice_name or "").strip()
     data["voice_name"] = v if v in AVAILABLE_VOICES else DEFAULT_VOICE
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
 
 
 def get_wake_word_enabled() -> bool:
@@ -120,7 +157,7 @@ def save_wake_word_enabled(enabled: bool) -> None:
         except Exception:
             data = {}
     data["wake_word_enabled"] = bool(enabled)
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
 
 
 def get_push_to_talk_enabled() -> bool:
@@ -234,7 +271,7 @@ def save_turn_tuning(values: dict) -> None:
     cur = dict(cur) if isinstance(cur, dict) else {}
     cur.update(values or {})
     data["turn_tuning"] = cur
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
 
 
 def get_proactive_audio_enabled() -> bool:
@@ -281,7 +318,7 @@ def _save_flag(key: str, value) -> None:
         except Exception:
             data = {}
     data[key] = bool(value) if isinstance(value, bool) else value
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
 
 
 def get_brief_enabled() -> bool:
@@ -297,7 +334,7 @@ def save_brief_enabled(enabled: bool) -> None:
         except Exception:
             data = {}
     data["morning_brief_enabled"] = enabled
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
 
 
 # ── Audio devices ────────────────────────────────────────────────────────────
@@ -321,7 +358,7 @@ def _patch_config(**fields) -> None:
         except Exception:
             data = {}
     data.update(fields)
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
 
 
 def get_input_device() -> str:
@@ -393,7 +430,7 @@ def save_plugin_config(namespace: str, values: dict) -> None:
     cur.update(values)
     pc[namespace] = cur
     data["plugin_config"] = pc
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
 
 
 def save_plugin_enabled(
@@ -716,4 +753,4 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
         block["coding"] = str(coding or "").strip()
 
     data["providers"] = block
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _write_config(data)
