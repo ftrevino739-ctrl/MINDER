@@ -19,7 +19,7 @@ def main() -> int:
     sys.path.insert(0, str(root))
 
     from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication, QPushButton
     from ui import (
         AudioDeviceOverlay, ClipboardPanel, ConfirmBanner, CustomizeOverlay,
         JarvisUI, MemoryOverlay, PluginManagerOverlay, PluginSettingsOverlay,
@@ -156,9 +156,7 @@ def main() -> int:
             provider_panel = ProvidersOverlay(parent=window.centralWidget())
             pills = {
                 button.text()
-                for button in provider_panel.findChildren(__import__(
-                    "PyQt6.QtWidgets", fromlist=["QPushButton"]
-                ).QPushButton)
+                for button in provider_panel.findChildren(QPushButton)
             }
             required_pills = {
                 "Auto", "OpenRouter", "Ollama", "llama.cpp", "LM Studio",
@@ -169,10 +167,17 @@ def main() -> int:
                     "Model & Providers is missing quick picks: "
                     + ", ".join(sorted(required_pills - pills))
                 )
+            unexpected = {"GitHub Copilot", "Codex"} & pills
+            if unexpected:
+                raise RuntimeError(
+                    "Model & Providers exposed an inactive adapter as working: "
+                    + ", ".join(sorted(unexpected))
+                )
 
             from providers.base import Field
+            provider_id = "openai_compat@openrouter"
             searchable_model = provider_panel._make_widget(
-                provider_id := "openai_compat@openrouter",
+                provider_id,
                 Field("model", "Model", kind="choice"),
                 "",
             )
