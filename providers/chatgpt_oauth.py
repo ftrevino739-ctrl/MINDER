@@ -25,10 +25,13 @@ AUTHORIZE_URL = f"{ISSUER}/api/accounts/authorize"
 TOKEN_URL = f"{ISSUER}/api/accounts/oauth/token"
 DISCOVERY_URL = f"{ISSUER}/.well-known/openid-configuration"
 RESOURCE = "https://api.openai.com/v1"
-REQUIRED_SCOPES = frozenset({
-    "openid", "profile", "email", "offline_access",
-    "resource.invoke", "chatgpt.tokens.use.direct",
+IDENTITY_SCOPES = frozenset({"openid", "profile", "email"})
+PLAN_USAGE_SCOPES = frozenset({
+    "offline_access", "resource.invoke", "chatgpt.tokens.use.direct",
 })
+REQUIRED_SCOPES = IDENTITY_SCOPES | PLAN_USAGE_SCOPES
+HOST_SERVICE = "chatgpt-host"
+HOST_ACCOUNT = "ext-agent-host-id"
 PROFILE_SERVICE = "chatgpt-oauth"
 PROFILE_ACCOUNT = "default"
 CALLBACK_PATH = "/auth/callback"
@@ -52,8 +55,39 @@ def create_pkce_pair() -> tuple[str, str]:
 
 
 def create_host_id() -> str:
-    """Create a stable host identifier in the documented URN form."""
+    """Create an opaque host identifier in the documented UUID URN form."""
     return f"urn:uuid:{uuid.uuid4()}"
+
+
+def get_or_create_host_id() -> str:
+    """Persist one stable host ID in the OS credential vault, never in plain config."""
+    saved = secure_store.get_secret(HOST_SERVICE, HOST_ACCOUNT)
+    if saved:
+        if not saved.startswith("urn:uuid:"):
+            raise ChatGPTOAuthError(
+                "MINDER's saved ChatGPT host identifier is invalid."
+            )
+        try:
+            uuid.UUID(saved.removeprefix("urn:uuid:"))
+        except (ValueError, AttributeError):
+            raise ChatGPTOAuthError(
+                "MINDER's saved ChatGPT host identifier is invalid."
+            ) from None
+        return saved
+    created = create_host_id()
+    secure_store.set_secret(HOST_SERVICE, HOST_ACCOUNT, created)
+    return created
+
+
+def _validate_host_id(value: str) -> str:
+    host_id = str(value or "").strip()
+    if not host_id.startswith("urn:uuid:"):
+        raise ValueError("ext_agent_host_id must be a persistent UUID URN.")
+    try:
+        uuid.UUID(host_id.removeprefix("urn:uuid:"))
+    except ValueError:
+        raise ValueError("ext_agent_host_id must contain a valid UUID.") from None
+    return host_id
 
 
 def _httpx():
@@ -224,9 +258,9 @@ class ChatGPTOAuth:
     """
 
     def __init__(self, host_id: str = ""):
-        self.host_id = str(host_id or "").strip()
-        if not self.host_id.startswith("urn:uuid:"):
-            raise ValueError("A persistent ext_agent_host_id is required.")
+        # A host ID is generated once per installation and then re-used across
+        # all sign-ins. It is an identifier, not a credential.
+        self.host_id = _validate_host_id(host_id) if host_id else get_or_create_host_id()
 
     def _load(self) -> dict | None:
         raw = secure_store.get_secret(PROFILE_SERVICE, PROFILE_ACCOUNT)
@@ -257,7 +291,7 @@ class ChatGPTOAuth:
         scopes = set(record.get("scopes") or [])
         return {
             "connected": True,
-            "sharing": "chatgpt.tokens.use.direct" in scopes,
+            "sharing": PLAN_USAGE_SCOPES.issubset(scopes),
             "email": str(record.get("email") or ""),
             "expires_at": float(record.get("expires_at") or 0),
         }
@@ -370,9 +404,9 @@ class ChatGPTOAuth:
             ) from None
 
         scopes = set(str(token_data.get("scope") or "").split())
-        if not REQUIRED_SCOPES.issubset(scopes):
+        if not IDENTITY_SCOPES.issubset(scopes):
             raise ChatGPTOAuthError(
-                "ChatGPT identity was returned without all required plan-usage permissions. "
+                "ChatGPT did not return the required verified identity permissions. "
                 "No credentials were saved."
             )
         access_token = str(token_data.get("access_token") or "")
@@ -413,8 +447,11 @@ class ChatGPTOAuth:
             record = self._load()
             if not record:
                 raise ChatGPTOAuthError("Connect ChatGPT in MINDER before using this provider.")
-            if not REQUIRED_SCOPES.issubset(set(record.get("scopes") or [])):
-                raise ChatGPTOAuthError("This ChatGPT registration lacks plan-usage permission.")
+            if not PLAN_USAGE_SCOPES.issubset(set(record.get("scopes") or [])):
+                raise ChatGPTOAuthError(
+                    "ChatGPT identity is connected, but plan usage was not authorized. "
+                    "Reconnect and grant the optional ChatGPT plan-usage permission."
+                )
             if float(record.get("expires_at") or 0) > time.time() + min_validity:
                 return str(record.get("access_token") or "")
             self._refresh_record(record)
@@ -449,8 +486,8 @@ class ChatGPTOAuth:
             )
         if data.get("scope"):
             scopes = set(str(data["scope"]).split())
-            if not REQUIRED_SCOPES.issubset(scopes):
-                raise ChatGPTOAuthError("Refreshed ChatGPT session lost plan-usage permission.")
+            if not IDENTITY_SCOPES.issubset(scopes):
+                raise ChatGPTOAuthError("Refreshed ChatGPT session lost identity permissions.")
             record["scopes"] = sorted(scopes)
         if data.get("id_token"):
             claims = verify_id_token(str(data["id_token"]), str(record["client_id"]))
