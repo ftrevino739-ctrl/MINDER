@@ -1,6 +1,7 @@
 import unittest
 from urllib.parse import urlsplit
 
+from providers import registry
 from providers.llm_openai import CATALOG, PRESETS, _choose_openrouter_free_model, _is_free_model
 
 
@@ -18,7 +19,7 @@ class DirectProviderCatalogTests(unittest.TestCase):
     def test_direct_provider_catalog_has_unique_ids(self):
         ids = [row["id"] for row in CATALOG]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertGreaterEqual(len(ids), 63)
+        self.assertGreaterEqual(len(ids), 62)
 
     def test_every_named_provider_uses_a_known_preset(self):
         for row in CATALOG:
@@ -36,9 +37,17 @@ class DirectProviderCatalogTests(unittest.TestCase):
 
     def test_non_openai_protocols_are_not_misrepresented_as_ready(self):
         rows = {row["id"]: row for row in CATALOG}
-        for provider_id in ("anthropic", "azure_openai", "gemini", "vertex",
-                            "bedrock", "cloudflare"):
+        for provider_id in ("azure_openai", "gemini", "vertex", "bedrock",
+                            "cloudflare"):
             self.assertFalse(rows[provider_id]["enabled"], provider_id)
+
+    def test_anthropic_uses_its_native_registered_adapter(self):
+        self.assertNotIn("anthropic", {row["id"] for row in CATALOG})
+        declaration = registry.get_declaration("anthropic")
+        self.assertIsNotNone(declaration)
+        self.assertEqual(declaration["caps"]["tool_format"], "anthropic")
+        self.assertTrue(declaration["caps"]["tools"])
+        self.assertIn("api_key", {field.key for field in declaration["needs"]})
 
     def test_local_models_are_first_class_direct_providers(self):
         rows = {row["id"]: row for row in CATALOG}
