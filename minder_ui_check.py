@@ -174,13 +174,20 @@ def main() -> int:
             auto_box = provider_panel._combo()
             auto_box.setEditable(True)
             provider_id = "openai_compat@openrouter"
-            model_rows = [("deepseek/test-free", "DeepSeek test")]
+            model_rows = [
+                ("auto", "Auto — best available FREE model"),
+                ("deepseek/test-free", "DeepSeek test · FREE"),
+            ]
             provider_panel._populate_model_combo(
                 provider_id, auto_box, model_rows, "auto",
             )
             if (auto_box.currentData() != "auto"
-                    or not auto_box.currentText().startswith("Auto")):
-                raise RuntimeError("OpenRouter Auto did not keep its display label/data")
+                    or not auto_box.currentText().startswith("Auto")
+                    or sum(auto_box.itemData(i) == "auto"
+                           for i in range(auto_box.count())) != 1):
+                raise RuntimeError(
+                    "OpenRouter Auto did not keep one stable display option"
+                )
             provider_panel._edits[provider_id] = {
                 "model": (auto_box, Field("model", "Model", kind="choice"))
             }
