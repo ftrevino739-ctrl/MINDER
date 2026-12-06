@@ -140,7 +140,32 @@ def build(provider_id: str, cfg: dict):
     A Whisper/Piper factory may download or load hundreds of megabytes. Only
     cache bookkeeping happens under the global lock; the expensive factory runs
     outside it so APPLY/reset never waits for a model to finish loading.
+
+    Catalog entries marked disabled are blocked here as well as in the UI. The
+    UI is not a security boundary: a stale or manually edited config must not
+    route an Anthropic/Bedrock/OAuth selection through the generic adapter.
     """
+    decl = get_declaration(provider_id)
+    if decl is None:
+        raise LookupError(f"no provider called {provider_id!r}")
+
+    # Keep the legacy unscoped provider id usable for old configurations, but
+    # require every explicit "<provider>@<service>" selection to resolve to a
+    # real, enabled catalog row before consulting the instance cache/factory.
+    _base, separator, service_id = (provider_id or "").partition("@")
+    if separator:
+        catalog = decl.get("catalog") or ()
+        entry = next((row for row in catalog
+                      if row.get("id") == service_id), None)
+        if entry is None:
+            raise LookupError(
+                f"no service {service_id!r} in provider {decl.get('id')!r}")
+        if entry.get("enabled") is False:
+            note = str(entry.get("note") or "").strip()
+            reason = f": {note}" if note else ""
+            raise RuntimeError(
+                f"{entry.get('label') or service_id} is not available yet{reason}")
+
     key = _fingerprint(provider_id, cfg)
 
     while True:
