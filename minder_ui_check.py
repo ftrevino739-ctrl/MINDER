@@ -174,9 +174,9 @@ def main() -> int:
             auto_box = provider_panel._combo()
             auto_box.setEditable(True)
             provider_id = "openai_compat@openrouter"
+            model_rows = [("deepseek/test-free", "DeepSeek test")]
             provider_panel._populate_model_combo(
-                provider_id, auto_box, [("deepseek/test-free", "DeepSeek test")],
-                "auto",
+                provider_id, auto_box, model_rows, "auto",
             )
             if (auto_box.currentData() != "auto"
                     or not auto_box.currentText().startswith("Auto")):
@@ -187,6 +187,17 @@ def main() -> int:
             provider_panel._hidden[provider_id] = set()
             if provider_panel._values(provider_id).get("model") != "auto":
                 raise RuntimeError("OpenRouter Auto did not persist its stable model ID")
+
+            manual_box = provider_panel._combo()
+            manual_box.setEditable(True)
+            provider_panel._populate_model_combo(
+                provider_id, manual_box, model_rows, "",
+            )
+            if manual_box.currentData() != "deepseek/test-free":
+                raise RuntimeError(
+                    "OpenRouter manual mode did not prefer an actual model"
+                )
+
             auto_box.setEditText("custom/model-id")
             if provider_panel._values(provider_id).get("model") != "custom/model-id":
                 raise RuntimeError("Editable model selector lost a manually typed model ID")
