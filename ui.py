@@ -3268,6 +3268,10 @@ class ProvidersOverlay(_HudOverlay):
         box.addItem(*first)
         for pid, eid, entry, decl in self._catalog(kind):
             box.addItem(fmt(entry, decl), self._sid(pid, eid))
+            if entry.get("enabled") is False:
+                item = box.model().item(box.count() - 1)
+                if item is not None:
+                    item.setEnabled(False)
         return box
 
     def _select(self, box: QComboBox, sid: str) -> None:

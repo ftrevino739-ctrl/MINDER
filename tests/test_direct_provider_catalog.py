@@ -10,7 +10,7 @@ class DirectProviderCatalogTests(unittest.TestCase):
     def test_direct_provider_catalog_has_unique_ids(self):
         ids = [row["id"] for row in CATALOG]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertGreaterEqual(len(ids), 55)
+        self.assertGreaterEqual(len(ids), 63)
 
     def test_every_named_provider_uses_a_known_preset(self):
         for row in CATALOG:
@@ -18,8 +18,19 @@ class DirectProviderCatalogTests(unittest.TestCase):
                 continue
             self.assertIn(row["values"]["base_url"], PRESETS.values(), row["id"])
 
-    def test_chatgpt_api_and_openai_api_are_distinct_entries(self):
-        self.assertIn("openai_api", {row["id"] for row in CATALOG})
+    def test_openai_api_is_separate_from_chatgpt_oauth(self):
+        rows = {row["id"]: row for row in CATALOG}
+        self.assertIn("openai_api", rows)
+        self.assertEqual(rows["openai_chatgpt_oauth"]["auth_mode"], "oauth")
+        self.assertFalse(rows["openai_chatgpt_oauth"]["enabled"])
+        self.assertEqual(rows["github_copilot_oauth"]["auth_mode"], "oauth")
+        self.assertFalse(rows["github_copilot_oauth"]["enabled"])
+
+    def test_non_openai_protocols_are_not_misrepresented_as_ready(self):
+        rows = {row["id"]: row for row in CATALOG}
+        for provider_id in ("anthropic", "azure_openai", "gemini", "vertex",
+                            "bedrock", "cloudflare"):
+            self.assertFalse(rows[provider_id]["enabled"], provider_id)
 
     def test_local_models_are_first_class_direct_providers(self):
         rows = {row["id"]: row for row in CATALOG}
