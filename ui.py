@@ -1149,13 +1149,13 @@ class LogWidget(QTextEdit):
             QTimer.singleShot(20, self._next)
 
 _FILE_ICONS = {
-    "image":   ("🖼", "#00d4ff"), "video":   ("🎬", "#ff6b00"),
-    "audio":   ("🎵", "#cc44ff"), "pdf":     ("📄", "#ff4444"),
-    "word":    ("📝", "#4488ff"), "excel":   ("📊", "#44bb44"),
-    "code":    ("💻", "#ffcc00"), "archive": ("📦", "#ff8844"),
-    "pptx":    ("📊", "#ff6622"), "text":    ("📃", "#aaaaaa"),
-    "data":    ("🔧", "#88ddff"), "unknown": ("📎", "#888888"),
-    "folder":  ("📁", "#ffcc00"),
+    "image":   ("", "#00d4ff"), "video":   ("", "#ff6b00"),
+    "audio":   ("", "#cc44ff"), "pdf":     ("", "#ff4444"),
+    "word":    ("", "#4488ff"), "excel":   ("", "#44bb44"),
+    "code":    ("", "#ffcc00"), "archive": ("", "#ff8844"),
+    "pptx":    ("", "#ff6622"), "text":    ("", "#aaaaaa"),
+    "data":    ("", "#88ddff"), "unknown": ("", "#888888"),
+    "folder":  ("", "#ffcc00"),
 }
 _EXT_TO_CAT = {
     **dict.fromkeys(["jpg","jpeg","png","gif","webp","bmp","tiff","svg","ico"], "image"),
@@ -1279,8 +1279,8 @@ class FileDropZone(QWidget):
             f"border: 1px solid {C.BORDER_B}; font-family: 'Courier New'; }}"
             f"QMenu::item {{ padding: 6px 18px; }}"
             f"QMenu::item:selected {{ background: {C.PRI_GHO}; }}")
-        pick_file = menu.addAction("📄  Choose a file…")
-        pick_dir = menu.addAction("📁  Choose a folder…  (for coding)")
+        pick_file = menu.addAction("  Choose a file…")
+        pick_dir = menu.addAction("  Choose a folder…  (for coding)")
         chosen = menu.exec(QCursor.pos())
         if chosen is pick_dir:
             path = QFileDialog.getExistingDirectory(
@@ -1414,7 +1414,7 @@ class _DropCanvas(QWidget):
 
         p.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
         p.setPen(QPen(qcol(C.RED, 180), 1))
-        p.drawText(QRectF(W - 34, 0, 28, H), Qt.AlignmentFlag.AlignCenter, "✕")
+        p.drawText(QRectF(W - 34, 0, 28, H), Qt.AlignmentFlag.AlignCenter, "")
 
     def mousePressEvent(self, e):
         z = self._z
@@ -1448,7 +1448,7 @@ class _CameraPreview(QWidget):
         title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         hdr.addWidget(title)
         hdr.addStretch()
-        close_btn = QPushButton("✕")
+        close_btn = QPushButton("")
         close_btn.setFixedSize(16, 16)
         close_btn.setFont(QFont("Courier New", 8))
         close_btn.setStyleSheet(
@@ -1550,7 +1550,7 @@ class SetupOverlay(QWidget):
 
         os_row = QHBoxLayout(); os_row.setSpacing(6)
         self._os_btns: dict[str, QPushButton] = {}
-        for key, label in [("windows","⊞  Windows"),("mac","  macOS"),("linux","🐧  Linux")]:
+        for key, label in [("windows","⊞  Windows"),("mac","  macOS"),("linux","  Linux")]:
             btn = QPushButton(label)
             btn.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
             btn.setFixedHeight(32)
@@ -1735,7 +1735,7 @@ class CustomizeOverlay(QWidget):
                f"border: 1px solid {C.BORDER}; border-radius: 11px; padding: 7px 11px; }}"
                f"QLineEdit:focus {{ border: 1px solid {C.PRI}; }}")
 
-        lay.addWidget(_lbl("⚙  CUSTOMISE ASSISTANT", 12, True))
+        lay.addWidget(_lbl("  CUSTOMISE ASSISTANT", 12, True))
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         lay.addWidget(sep)
@@ -1935,7 +1935,7 @@ class PluginManagerOverlay(QWidget):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(6)
 
-        hdr = QLabel("🧩  PLUGIN MANAGER")
+        hdr = QLabel("  PLUGIN MANAGER")
         hdr.setFont(QFont("Segoe UI", 12, QFont.Weight.DemiBold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         lay.addWidget(hdr)
@@ -1971,7 +1971,7 @@ class PluginManagerOverlay(QWidget):
     def _build_row(self, p: dict) -> QHBoxLayout:
         row = QHBoxLayout(); row.setSpacing(6)
 
-        label_text = p["name"] if p["valid"] else f"{p['name']}  (⚠ {p['file']})"
+        label_text = p["name"] if p["valid"] else f"{p['name']}  ( {p['file']})"
         lbl = QLabel(label_text)
         lbl.setFont(QFont("Courier New", 8))
         lbl.setStyleSheet(f"color: {C.TEXT if p['valid'] else C.TEXT_DIM}; background: transparent;")
@@ -2076,7 +2076,7 @@ class ConfirmBanner(_HudOverlay):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(8)
 
-        hdr = QLabel("⚠  CONFIRM")
+        hdr = QLabel("  CONFIRM")
         hdr.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.ACC}; background: transparent;")
         lay.addWidget(hdr)
@@ -2197,7 +2197,7 @@ class AudioDeviceOverlay(_HudOverlay):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(6)
 
-        hdr = QLabel("🎧  AUDIO DEVICES")
+        hdr = QLabel("  AUDIO DEVICES")
         hdr.setFont(QFont("Courier New", 12, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         lay.addWidget(hdr)
@@ -2598,7 +2598,7 @@ class MemoryOverlay(_HudOverlay):
 
         from memory.memory_manager import all_entries_for_ui
 
-        hdr = QLabel("🧠  WHAT MINDER REMEMBERS")
+        hdr = QLabel("  WHAT MINDER REMEMBERS")
         hdr.setFont(QFont("Courier New", 12, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._lay.addWidget(hdr)
@@ -2649,7 +2649,7 @@ class MemoryOverlay(_HudOverlay):
                 meta.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
                 line.addWidget(meta)
 
-                rm = QPushButton("✕")
+                rm = QPushButton("")
                 rm.setFixedSize(20, 20)
                 rm.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
                 rm.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2693,7 +2693,7 @@ class MemoryOverlay(_HudOverlay):
         from memory.memory_manager import forget
         forget(key, category)
         # Rebuild on the NEXT event-loop turn, not inside this click handler.
-        # The rebuild destroys the very ✕ button that emitted this signal, and
+        # The rebuild destroys the very  button that emitted this signal, and
         # Qt is entitled to touch the sender after a slot returns; tearing it
         # down mid-emission is how a widget ends up half-alive on screen.
         QTimer.singleShot(0, self._rebuild)
@@ -2863,13 +2863,13 @@ class ProvidersOverlay(_HudOverlay):
         self._mode = get_provider_mode()
         cards = QHBoxLayout(); cards.setSpacing(10)
         self._card_gemini = self._mode_card(
-            "☁  GEMINI LIVE",
+            "  GEMINI LIVE",
             "Use Google Gemini Live for the conversation. Audio and other "
             "enabled session data are sent to Google; a Gemini API key is "
             "required. It is never selected as an automatic fallback.",
             "gemini")
         self._card_local = self._mode_card(
-            "🖥  MY OWN SETUP",
+            "  MY OWN SETUP",
             "Choose hearing, thinking and speaking independently. Each service "
             "can be local or cloud; only an all-local setup keeps processing "
             "on this computer.",
@@ -3043,7 +3043,7 @@ class ProvidersOverlay(_HudOverlay):
 
         def report(ok, msg):
             colour = C.TEXT_DIM if ok is None else (C.GREEN if ok else C.RED)
-            mark = "" if ok is None else ("✓  " if ok else "✕  ")
+            mark = "" if ok is None else ("  " if ok else "  ")
             self._provider_status.emit(pid, mark + str(msg), colour)
 
         threading.Thread(target=lambda: fn(values, report), daemon=True).start()
@@ -3348,9 +3348,9 @@ class ProvidersOverlay(_HudOverlay):
         def fmt(entry, decl):
             label = entry["label"]
             if entry.get("local") is True:
-                label = f"🖥  {label}"
+                label = f"  {label}"
             elif entry.get("local") is False:
-                label = f"☁  {label}"
+                label = f"  {label}"
             else:
                 label = f"    {label}"
             note = entry.get("note") or ""
@@ -3556,7 +3556,7 @@ class ProvidersOverlay(_HudOverlay):
         QTimer.singleShot(0, self._rebuild_body)
 
     def _sidecar_box_widget(self) -> QWidget:
-        head = self._label("⚡  BACKGROUND REQUESTS", 9, C.PRI, bold=True)
+        head = self._label("  BACKGROUND REQUESTS", 9, C.PRI, bold=True)
         w, lay = self._box([head])
         lay.addWidget(self._label(
             "Reading a document, looking at your screen, writing code — the "
@@ -3571,8 +3571,8 @@ class ProvidersOverlay(_HudOverlay):
         sid = self._sidecar
 
         def fmt(entry, _decl):
-            mark = "🖥" if entry.get("local") else (
-                "☁" if entry.get("local") is False else "  ")
+            mark = "" if entry.get("local") else (
+                "" if entry.get("local") is False else "  ")
             return f"{mark}  Fall back to {entry['label']}"
 
         self._sidecar_combo = self._service_combo(
@@ -3611,7 +3611,7 @@ class ProvidersOverlay(_HudOverlay):
         whole source file at a time. Whatever is picked is tried FIRST for code,
         with Gemini behind it, so a service having a bad day still produces a
         project instead of nothing."""
-        head = self._label("🛠  CODING", 9, C.PRI, bold=True)
+        head = self._label("  CODING", 9, C.PRI, bold=True)
         w, lay = self._box([head])
         lay.addWidget(self._label(
             "The model that plans, writes and fixes projects when you ask the "
@@ -3621,9 +3621,9 @@ class ProvidersOverlay(_HudOverlay):
         sid = self._coding
 
         def fmt(entry, _decl):
-            mark = "🖥" if entry.get("local") else (
-                "☁" if entry.get("local") is False else "  ")
-            star = "   ★ recommended" if entry.get("id") == "minimax" else ""
+            mark = "" if entry.get("local") else (
+                "" if entry.get("local") is False else "  ")
+            star = "    recommended" if entry.get("id") == "minimax" else ""
             return f"{mark}  Code with {entry['label']}{star}"
 
         self._coding_combo = self._service_combo(
@@ -3682,7 +3682,7 @@ class ProvidersOverlay(_HudOverlay):
                    if not self._pipe.get(slot)]
         if "THINKING" in missing:
             self._footer.setText(
-                "⚠  ② THINKING is not set — MINDER stays idle until you choose an LLM.")
+                "  ② THINKING is not set — MINDER stays idle until you choose an LLM.")
         elif missing:
             words = " and ".join(f"{m.lower()}" for m in missing)
             self._footer.setText(
@@ -3802,7 +3802,7 @@ class ProvidersOverlay(_HudOverlay):
         if ok is None:
             self._say(pid, message, C.TEXT_DIM)
             return
-        self._say(pid, ("✓  " if ok else "✕  ") + message,
+        self._say(pid, ("  " if ok else "  ") + message,
                   C.GREEN if ok else C.ACC)
 
         # TEST also settles whether a model can see images. Save that answer
@@ -3869,7 +3869,7 @@ class ProvidersOverlay(_HudOverlay):
         self._model_requests.complete(pid, catalogue_generation, fingerprint)
         message = str(result.get("message") or "")
         if result.get("error"):
-            self._say(pid, f"✕  {message}", C.RED)
+            self._say(pid, f"  {message}", C.RED)
             return
         items = list(result.get("items") or [])
         field = str(result.get("field") or "")
@@ -3886,12 +3886,12 @@ class ProvidersOverlay(_HudOverlay):
 
         entry = self._edits.get(pid, {}).get(field)
         if entry is None:
-            self._say(pid, f"✓  {len(items)} found.", C.GREEN)
+            self._say(pid, f"  {len(items)} found.", C.GREEN)
             return
 
         box = entry[0]
         if not isinstance(box, QComboBox):
-            self._say(pid, f"✓  {len(items)} available: "
+            self._say(pid, f"  {len(items)} available: "
                            f"{', '.join(str(v) for v, _ in items[:8])}", C.GREEN)
             return
 
@@ -3905,7 +3905,7 @@ class ProvidersOverlay(_HudOverlay):
             box.setCurrentIndex(selected if selected >= 0 else 0)
         finally:
             box.blockSignals(previous)
-        self._say(pid, f"✓  {len(items)} available — pick one above.", C.GREEN)
+        self._say(pid, f"  {len(items)} available — pick one above.", C.GREEN)
 
     def _install(self, pid: str) -> None:
         """Fetch a provider's optional dependency, off the Qt thread — pip takes
@@ -3927,7 +3927,7 @@ class ProvidersOverlay(_HudOverlay):
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
                 good = r.returncode == 0
                 tail = r.stdout.decode("utf-8", "replace").strip().splitlines()
-                msg = ("✓  installed — close and reopen this panel"
+                msg = ("  installed — close and reopen this panel"
                        if good else (tail[-1][:150] if tail else "pip failed"))
             except Exception as e:
                 good, msg = False, f"{type(e).__name__}: {str(e)[:120]}"
@@ -4016,7 +4016,7 @@ class ClipboardPanel(QWidget):
         icon_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
         icon_lbl.setStyleSheet(f"color: {C.ACC2}; background: transparent;")
         hdr.addWidget(icon_lbl); hdr.addStretch()
-        x_btn = QPushButton("✕")
+        x_btn = QPushButton("")
         x_btn.setFixedSize(16, 16)
         x_btn.setFont(QFont("Courier New", 8))
         x_btn.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent; border: none;")
@@ -4105,7 +4105,7 @@ class PluginSettingsOverlay(QWidget):
         root.setContentsMargins(22, 16, 22, 16)
         root.setSpacing(8)
 
-        root.addWidget(self._lbl("⚙  PLUGIN SETTINGS", 12, True))
+        root.addWidget(self._lbl("  PLUGIN SETTINGS", 12, True))
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         root.addWidget(sep)
@@ -4283,7 +4283,7 @@ class PluginSettingsOverlay(QWidget):
                 self._save_ns(ns)
                 lbl = self._status_labels.get(ns)
                 if lbl:
-                    lbl.setText("Saved ✓")
+                    lbl.setText("Saved ")
                     lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
 
     def _run_action(self, ns: str):
@@ -4393,7 +4393,7 @@ class RemoteKeyOverlay(QWidget):
         # cannot be reached and does not explain why is the single most
         # frustrating failure this app has.
         if bind_error:
-            lay.addWidget(_lbl("⚠  " + bind_error, 8, color="#f4b942"))
+            lay.addWidget(_lbl("  " + bind_error, 8, color="#f4b942"))
 
         try:
             from dashboard.server import blocking_firewall_rules
@@ -4402,7 +4402,7 @@ class RemoteKeyOverlay(QWidget):
             _blocked = []
         if _blocked:
             warn = _lbl(
-                "⚠  Windows is blocking incoming connections to this copy of "
+                "  Windows is blocking incoming connections to this copy of "
                 "Python, so your phone cannot reach this page. Restart MINDER "
                 "and accept the Windows prompt, or remove the rules named "
                 + ", ".join(sorted({n for n, _ in _blocked}))
@@ -4537,7 +4537,7 @@ class RemoteKeyOverlay(QWidget):
             padding: 6px 4px;
             letter-spacing: 4px;
         """)
-        self._qr_label.setText("✓")
+        self._qr_label.setText("")
         self._qr_label.setFont(QFont("Courier New", 54, QFont.Weight.Bold))
         self._qr_label.setStyleSheet(
             "color: #00ff88; background: #001a0d; border-radius: 10px;"
@@ -4678,7 +4678,7 @@ class MainWindow(QMainWindow):
         _cam_title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         _cam_hdr.addWidget(_cam_title)
         _cam_hdr.addStretch()
-        _cam_x = QPushButton("✕  CLOSE")
+        _cam_x = QPushButton("  CLOSE")
         _cam_x.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
         _cam_x.setCursor(Qt.CursorShape.PointingHandCursor)
         _cam_x.setStyleSheet(f"""
@@ -4740,11 +4740,11 @@ class MainWindow(QMainWindow):
         # Muted is the default and the button says so, because a soundtrack
         # talking over MINDER is the one way this feature could make the
         # assistant worse rather than better.
-        self._video_mute_btn = _vid_btn("🔇  SOUND OFF")
+        self._video_mute_btn = _vid_btn("  SOUND OFF")
         self._video_mute_btn.clicked.connect(self._toggle_video_mute)
         _vid_hdr.addWidget(self._video_mute_btn)
 
-        _vid_x = _vid_btn("✕  CLOSE")
+        _vid_x = _vid_btn("  CLOSE")
         _vid_x.clicked.connect(self.stop_video)
         _vid_hdr.addWidget(_vid_x)
         _vid_v.addLayout(_vid_hdr)
@@ -5108,7 +5108,7 @@ class MainWindow(QMainWindow):
     def _sync_video_mute_btn(self) -> None:
         out = self._video_sound_out if self._video_split else self._video_audio
         muted = bool(out and out.isMuted())
-        self._video_mute_btn.setText("🔇  SOUND OFF" if muted else "🔊  SOUND ON")
+        self._video_mute_btn.setText("  SOUND OFF" if muted else "  SOUND ON")
 
     def _toggle_video_mute(self) -> None:
         out = self._video_sound_out if self._video_split else self._video_audio
@@ -5230,7 +5230,7 @@ class MainWindow(QMainWindow):
             )
             return True
         except Exception as e:
-            print(f"[Shortcut] ⚠️  Icon generation failed: {e}")
+            print(f"[Shortcut]   Icon generation failed: {e}")
             return False
 
     @staticmethod
@@ -5594,7 +5594,7 @@ class MainWindow(QMainWindow):
 
         lay.addWidget(_badge(APP_VERSION, C.PRI_DIM))
         lay.addSpacing(8)
-        self._drawer_btn = QPushButton("⚙")
+        self._drawer_btn = QPushButton("")
         self._drawer_btn.setFixedSize(26, 26)
         self._drawer_btn.setFont(QFont("Courier New", 11))
         self._drawer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5616,9 +5616,9 @@ class MainWindow(QMainWindow):
         #
         # One panel held twelve buttons: the ones you press once when you set
         # the assistant up sitting next to the ones you flick on and off every
-        # day. Separating them by that — setup behind ⚙, everyday behind 🎛 —
+        # day. Separating them by that — setup behind , everyday behind  —
         # is what makes each list short enough to read at a glance.
-        self._ctrl_btn = QPushButton("🎛")
+        self._ctrl_btn = QPushButton("")
         self._ctrl_btn.setFixedSize(26, 26)
         self._ctrl_btn.setFont(QFont("Courier New", 11))
         self._ctrl_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5787,7 +5787,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(_sec("COMMAND INPUT"))
         lay.addLayout(self._build_input_row())
 
-        self._interrupt_btn = QPushButton("✋  INTERRUPT  [ESC]")
+        self._interrupt_btn = QPushButton("  INTERRUPT  [ESC]")
         self._interrupt_btn.setFixedHeight(34)
         self._interrupt_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
         self._interrupt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5806,7 +5806,7 @@ class MainWindow(QMainWindow):
         self._interrupt_btn.clicked.connect(self._do_interrupt)
         lay.addWidget(self._interrupt_btn)
 
-        self._mute_btn = QPushButton("🎙  MICROPHONE ACTIVE")
+        self._mute_btn = QPushButton("  MICROPHONE ACTIVE")
         self._mute_btn.setFixedHeight(30)
         self._mute_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
         self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5817,7 +5817,7 @@ class MainWindow(QMainWindow):
         return w
 
     def _build_quick_drawer(self) -> QWidget:
-        """Floating overlay panel shown when the ⚙ header button is toggled."""
+        """Floating overlay panel shown when the  header button is toggled."""
         _BTN_STYLE_PRI = f"""
             QPushButton {{
                 background: #00091a; color: {C.PRI};
@@ -5881,7 +5881,7 @@ class MainWindow(QMainWindow):
         self._autostart_btn.clicked.connect(self._toggle_autostart)
         lay.addWidget(self._autostart_btn)
 
-        cust_btn = QPushButton("⚙  CUSTOMISE ASSISTANT")
+        cust_btn = QPushButton("  CUSTOMISE ASSISTANT")
         cust_btn.setFixedHeight(26)
         cust_btn.setFont(QFont("Courier New", 7))
         cust_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5889,7 +5889,7 @@ class MainWindow(QMainWindow):
         cust_btn.clicked.connect(self._open_customize)
         lay.addWidget(cust_btn)
 
-        audio_btn = QPushButton("🎧  AUDIO DEVICES")
+        audio_btn = QPushButton("  AUDIO DEVICES")
         audio_btn.setFixedHeight(26)
         audio_btn.setFont(QFont("Courier New", 7))
         audio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5897,7 +5897,7 @@ class MainWindow(QMainWindow):
         audio_btn.clicked.connect(self._open_audio_devices)
         lay.addWidget(audio_btn)
 
-        mem_btn = QPushButton("🧠  MEMORY")
+        mem_btn = QPushButton("  MEMORY")
         mem_btn.setFixedHeight(26)
         mem_btn.setFont(QFont("Courier New", 7))
         mem_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5905,7 +5905,7 @@ class MainWindow(QMainWindow):
         mem_btn.clicked.connect(self._open_memory_panel)
         lay.addWidget(mem_btn)
 
-        plugin_btn = QPushButton("🧩  PLUGINS")
+        plugin_btn = QPushButton("  PLUGINS")
         plugin_btn.setFixedHeight(26)
         plugin_btn.setFont(QFont("Courier New", 7))
         plugin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5913,7 +5913,7 @@ class MainWindow(QMainWindow):
         plugin_btn.clicked.connect(self._open_plugin_manager)
         lay.addWidget(plugin_btn)
 
-        settings_btn = QPushButton("⚙  PLUGIN SETTINGS")
+        settings_btn = QPushButton("  PLUGIN SETTINGS")
         settings_btn.setFixedHeight(26)
         settings_btn.setFont(QFont("Courier New", 7))
         settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5926,7 +5926,7 @@ class MainWindow(QMainWindow):
         # drawer used to stutter for a measured 2.104 seconds because a state
         # check imported openwakeword while it was being built, and adding a
         # second thing that does that would undo the fix rather than repeat it.
-        prov_btn = QPushButton("🔌  ENGINE && PROVIDERS")
+        prov_btn = QPushButton("  ENGINE && PROVIDERS")
         prov_btn.setFixedHeight(26)
         prov_btn.setFont(QFont("Courier New", 7))
         prov_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5963,7 +5963,7 @@ class MainWindow(QMainWindow):
             lay.addWidget(button)
             return button
 
-        fs_btn = _row(QPushButton("⛶  FULLSCREEN  [F11]"), self._BTN_DIM)
+        fs_btn = _row(QPushButton("  FULLSCREEN  [F11]"), self._BTN_DIM)
         fs_btn.clicked.connect(self._toggle_fullscreen)
 
         self._brief_btn = _row(QPushButton())
@@ -5974,7 +5974,7 @@ class MainWindow(QMainWindow):
         self._wake_sleep_btn = _row(QPushButton())
         self._wake_sleep_btn.clicked.connect(self._tap_wake_manual)
         # Neutral until the real state lands from the background warm-up.
-        self._wake_btn.setText("🎙  WAKE WORD")
+        self._wake_btn.setText("  WAKE WORD")
         self._wake_btn.setStyleSheet(self._BTN_DIM)
         self._wake_sleep_btn.hide()
 
@@ -6130,7 +6130,7 @@ class MainWindow(QMainWindow):
         self._content_ts_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         hdr.addWidget(self._content_ts_lbl)
 
-        dismiss = QPushButton("DISMISS  ✕")
+        dismiss = QPushButton("DISMISS  ")
         dismiss.setFont(QFont("Courier New", 7))
         dismiss.setFixedHeight(18)
         dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -6204,9 +6204,9 @@ class MainWindow(QMainWindow):
     # from a snapshot the job publishes on every step, so this slot never reads
     # anything a worker thread is still changing.
     _JOB_STATES = {
-        "waiting": ("TEXT_DIM", "○"), "writing": ("PRI", "✎"),
-        "done": ("GREEN", "✓"), "fixing": ("ACC2", "↻"),
-        "skipped": ("TEXT_DIM", "–"), "failed": ("RED", "✕"),
+        "waiting": ("TEXT_DIM", "○"), "writing": ("PRI", ""),
+        "done": ("GREEN", ""), "fixing": ("ACC2", "↻"),
+        "skipped": ("TEXT_DIM", "–"), "failed": ("RED", ""),
         "broken": ("RED", "!"),
     }
     _JOB_PHASES = ("reading", "planning", "writing", "checking")
@@ -6425,7 +6425,7 @@ class MainWindow(QMainWindow):
         self._quiz_count_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         hdr.addWidget(self._quiz_count_lbl)
 
-        quit_btn = QPushButton("DISMISS  ✕")
+        quit_btn = QPushButton("DISMISS  ")
         quit_btn.setFont(QFont("Courier New", 7))
         quit_btn.setFixedHeight(18)
         quit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -6573,9 +6573,9 @@ class MainWindow(QMainWindow):
                 wdg.setEnabled(False)
 
         if verdict is True:
-            mark, colour = "✓  correct", C.GREEN
+            mark, colour = "  correct", C.GREEN
         elif verdict is False:
-            mark, colour = "✕  " + str(q.get("answer", "")), C.RED
+            mark, colour = "  " + str(q.get("answer", "")), C.RED
         else:
             # Open answers and near-miss gap-fills are MINDER's to judge. Saying
             # so is honest; marking it wrong here would be a guess.
@@ -6889,13 +6889,13 @@ class MainWindow(QMainWindow):
             self._wake_btn.setStyleSheet(_off)
             self._wake_sleep_btn.hide()
         elif st["enabled"]:
-            self._wake_btn.setText("🎙  WAKE WORD: ON")
+            self._wake_btn.setText("  WAKE WORD: ON")
             self._wake_btn.setStyleSheet(_on)
             self._wake_sleep_btn.show()
-            self._wake_sleep_btn.setText("😴  SLEEP NOW" if st["awake"] else "👂  WAKE NOW")
+            self._wake_sleep_btn.setText("  SLEEP NOW" if st["awake"] else "  WAKE NOW")
             self._wake_sleep_btn.setStyleSheet(_off)
         else:
-            self._wake_btn.setText("🎙  WAKE WORD: OFF")
+            self._wake_btn.setText("  WAKE WORD: OFF")
             self._wake_btn.setStyleSheet(_off)
             self._wake_sleep_btn.hide()
 
@@ -6917,8 +6917,8 @@ class MainWindow(QMainWindow):
             QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"""
 
         ptt = get_push_to_talk_enabled()
-        self._ptt_btn.setText(f"🎚  PUSH-TO-TALK: {chord_label()}" if ptt
-                              else "🎚  PUSH-TO-TALK: OFF")
+        self._ptt_btn.setText(f"  PUSH-TO-TALK: {chord_label()}" if ptt
+                              else "  PUSH-TO-TALK: OFF")
         self._ptt_btn.setStyleSheet(_on if ptt else _off)
         self._ptt_btn.setToolTip(
             "Microphone stays closed until you hold the key — nothing is sent "
@@ -6936,7 +6936,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid {C.BORDER_A}; border-radius: 12px;
                 text-align: left; padding: 0 8px; }}
             QPushButton:hover {{ color: {C.WHITE}; border: 1px solid {C.BORDER_B}; }}"""
-        self._hud_btn.setText("🧑  HUD: ANIMATED FACE" if face
+        self._hud_btn.setText("  HUD: ANIMATED FACE" if face
                               else "◉  HUD: REACTOR CORE")
         self._hud_btn.setStyleSheet(style)
         self._hud_btn.setToolTip(
@@ -7067,7 +7067,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, '_brief_btn'):
             return
         if enabled:
-            self._brief_btn.setText("☀  MORNING BRIEF: ON")
+            self._brief_btn.setText("  MORNING BRIEF: ON")
             self._brief_btn.setStyleSheet(f"""
                 QPushButton {{
                     background: #001a08; color: {C.GREEN};
@@ -7077,7 +7077,7 @@ class MainWindow(QMainWindow):
                 QPushButton:hover {{ background: #002010; }}
             """)
         else:
-            self._brief_btn.setText("☀  MORNING BRIEF: OFF")
+            self._brief_btn.setText("  MORNING BRIEF: OFF")
             self._brief_btn.setStyleSheet(f"""
                 QPushButton {{
                     background: transparent; color: {C.TEXT_DIM};
@@ -7345,7 +7345,7 @@ class MainWindow(QMainWindow):
 
     def _style_mute_btn(self):
         if self._muted:
-            self._mute_btn.setText("🔇  MICROPHONE MUTED")
+            self._mute_btn.setText("  MICROPHONE MUTED")
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
                     background: #140006; color: {C.MUTED_C};
@@ -7353,7 +7353,7 @@ class MainWindow(QMainWindow):
                 }}
             """)
         else:
-            self._mute_btn.setText("🎙  MICROPHONE ACTIVE")
+            self._mute_btn.setText("  MICROPHONE ACTIVE")
             self._mute_btn.setStyleSheet(f"""
                 QPushButton {{
                     background: #00140a; color: {C.GREEN};
