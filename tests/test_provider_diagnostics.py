@@ -23,6 +23,26 @@ class FakeProvider:
 
 
 class ProviderDiagnosticsTests(unittest.TestCase):
+    def test_registry_cache_fingerprint_hashes_credentials(self):
+        secret = "credential-that-must-not-live-in-cache-key"
+        first = registry._fingerprint(
+            "openai_compat@groq",
+            {"api_key": secret, "model": "llama", "base_url": "https://api.test"},
+        )
+        reordered = registry._fingerprint(
+            "openai_compat@groq",
+            {"base_url": "https://api.test", "model": "llama", "api_key": secret},
+        )
+        rotated = registry._fingerprint(
+            "openai_compat@groq",
+            {"api_key": "rotated-test-token", "model": "llama",
+             "base_url": "https://api.test"},
+        )
+
+        self.assertNotIn(secret, first)
+        self.assertEqual(first, reordered)
+        self.assertNotEqual(first, rotated)
+
     def test_probe_returns_health_and_vision_without_touching_ui(self):
         provider = FakeProvider((True, "connected"), {"vision": True})
         fake_registry = type("R", (), {

@@ -24,7 +24,9 @@ WHERE THE SETTINGS LIVE
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
+import json
 import threading
 from typing import Any, Optional
 
@@ -126,12 +128,20 @@ def failures() -> dict[str, str]:
 #  Building one
 # ─────────────────────────────────────────────────────────────────────────────
 def _fingerprint(provider_id: str, cfg: dict) -> str:
-    #  is a callable handed in by whoever built this, not a setting. It
+    # "log" is a callable handed in by whoever built this, not a setting. It
     # differs between the panel and the session and would make every provider
     # look newly configured, defeating the cache that exists so a 300 MB speech
     # model is loaded once.
-    items = sorted((k, str(v)) for k, v in cfg.items() if k != "log")
-    return provider_id + "|" + "|".join(f"{k}={v}" for k, v in items)
+    #
+    # Hash the configuration rather than embedding it in the in-memory cache
+    # key. Provider settings include API keys and access tokens; raw credentials
+    # have no reason to be retained in dictionary keys or exposed by a debug
+    # inspection of the registry.
+    items = sorted((str(k), str(v)) for k, v in cfg.items() if k != "log")
+    payload = json.dumps([provider_id, items], ensure_ascii=False,
+                         separators=(",", ":"))
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return provider_id + "|" + digest
 
 
 def build(provider_id: str, cfg: dict):
