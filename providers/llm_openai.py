@@ -168,6 +168,35 @@ CATALOG = (
 )
 
 
+
+def _is_free_model(row: dict) -> bool:
+    pricing = row.get("pricing") or {}
+    if isinstance(pricing, dict):
+        try:
+            return float(pricing.get("prompt")) == 0.0 and float(pricing.get("completion")) == 0.0
+        except (TypeError, ValueError):
+            pass
+    return str(row.get("id") or "").casefold().endswith(":free")
+
+
+def _choose_openrouter_free_model(rows: list[dict]) -> str:
+    free = [row for row in rows if _is_free_model(row)]
+    if not free:
+        raise RuntimeError("OpenRouter returned no confirmed free models. Choose a model manually.")
+
+    def rank(row: dict) -> tuple[int, int, str]:
+        params = set(row.get("supported_parameters") or ())
+        tool_support = int(bool({"tools", "tool_choice"} & params))
+        try:
+            context = int(row.get("context_length") or 0)
+        except (TypeError, ValueError):
+            context = 0
+        return tool_support, context, str(row.get("id") or "").casefold()
+
+    capable = [row for row in free if {"tools", "tool_choice"} & set(row.get("supported_parameters") or ())]
+    return str(max(capable or free, key=rank).get("id") or "")
+
+
 def _normalise(url: str) -> str:
     """Whatever the user pasted, turned into a base URL that works.
 
