@@ -17,6 +17,7 @@ google-genai>=2.8.0,<3
 # Declared even though google-genai already installs it. providers/ imports it
 # directly, and a package you import is a package you depend on — relying on
 # somebody else's transitive dependency works right up until they drop it.
+keyring>=25,<26            # system credential vault (Windows Credential Locker / Keychain / Secret Service / KWallet)
 httpx>=0.27,<1
 
 # ── Web search & browser control ──────────────────────────────────────────────
