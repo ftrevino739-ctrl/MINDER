@@ -3211,8 +3211,13 @@ class ProvidersOverlay(_HudOverlay):
                 continue
             active = (
                 selected_sid == target_sid
-                and ((selected_model == "auto") if model == "auto" else
-                     (selected_model != "auto"))
+                and (
+                    selected_model == "auto"
+                    if model == "auto"
+                    else not (
+                        service_label == "openrouter" and selected_model == "auto"
+                    )
+                )
             )
             button = QPushButton(label)
             button.setCheckable(True)
@@ -3651,8 +3656,6 @@ class ProvidersOverlay(_HudOverlay):
                     w.addItem(str(value), str(value))
                     j = w.count() - 1
                 w.setCurrentIndex(j)
-                if w.isEditable():
-                    w.setCurrentText(str(value))
             return w
         if f.kind == "bool":
             w = self._combo()
