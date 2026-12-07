@@ -1845,6 +1845,8 @@ async def test_xkiro_tts_voice_and_audio_contract():
     declaration = registry.get_declaration("xkiro_tts")
     check("xKiro TTS is registered as a speech provider",
           bool(declaration) and declaration.get("kind") == "tts")
+    check("xKiro voice catalogue is marked public for UI discovery",
+          bool(declaration) and declaration.get("catalogue_public") is True)
     check("xKiro TTS uses the documented speech endpoint",
           API == "https://api.xkiro.com/v1")
     from unittest.mock import patch
