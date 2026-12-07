@@ -3876,8 +3876,9 @@ class ProvidersOverlay(_HudOverlay):
                         pass
                 active.append(f"{name} · {label}")
             self._footer.setText(
-                "READY  ·  " + "  |  ".join(active)
-                + ". SAVE & APPLY reconnects and keeps the conversation."
+                "CONFIGURED  ·  " + "  |  ".join(active)
+                + ". Actual HEARING/SPEAKING availability is checked when the "
+                  "session connects. SAVE & APPLY reconnects and keeps the conversation."
             )
 
     # ── actions ──────────────────────────────────────────────────────────────
