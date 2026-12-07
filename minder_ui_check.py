@@ -294,10 +294,12 @@ def main() -> int:
             required_pills = {
                 "Auto", "OpenRouter", "Ollama", "llama.cpp", "LM Studio",
                 "OpenAI", "Anthropic", "ChatGPT",
+                "Whisper Local", "Groq Whisper", "OpenAI Whisper",
+                "System Voice", "Piper", "ElevenLabs", "xKiro",
             }
             if not required_pills.issubset(pills):
                 raise RuntimeError(
-                    "Model & Providers is missing quick picks: "
+                    "Model & Providers is missing provider quick picks: "
                     + ", ".join(sorted(required_pills - pills))
                 )
 
@@ -445,7 +447,7 @@ def main() -> int:
         print("[OK] HEARING state: HUD and microphone control reflect actual engine input")
         print("[OK] Nine glass overlays: constructed with safe fixtures")
         print("[OK] Skills UI: descriptions, ON/OFF persistence and session reconnect")
-        print("[OK] Model & Providers quick picks and OpenRouter Auto: constructed")
+        print("[OK] HEARING, THINKING and SPEAKING quick provider choices: constructed")
         print("RESULT: MINDER DESKTOP UI STARTUP PASSED")
         return 0
     finally:
