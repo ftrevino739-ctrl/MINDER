@@ -289,5 +289,88 @@ class PipelineQueueTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(queued, timeout=1.0)
 
 
+class ToolResponseLLM:
+    caps = {"tools": False, "vision": False, "tool_format": None}
+
+    def __init__(self):
+        self.calls = []
+
+    async def chat(self, messages, tools):
+        self.calls.append([dict(item) for item in messages])
+        yield {"text": "The operation is complete."}
+
+
+class PipelineToolResponseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unknown_and_missing_tool_ids_are_ignored(self):
+        llm = ToolResponseLLM()
+        logs = []
+        engine = PipelineEngine(llm, log=logs.append)
+        try:
+            await engine.send_tool_response(function_responses=[
+                type("Response", (), {
+                    "id": "stale-call", "name": "open_app",
+                    "response": {"result": "Opened an app."},
+                })(),
+                type("Response", (), {
+                    "id": "", "name": "open_app",
+                    "response": {"result": "Opened an app."},
+                })(),
+            ])
+            await asyncio.sleep(0)
+
+            self.assertEqual(llm.calls, [])
+            self.assertEqual(engine._history, [])
+            self.assertTrue(any("untracked or duplicate" in item for item in logs))
+            self.assertTrue(any("without its call ID" in item for item in logs))
+        finally:
+            await engine.close()
+
+    async def test_late_interrupted_tool_result_does_not_revive_generation(self):
+        llm = ToolResponseLLM()
+        logs = []
+        engine = PipelineEngine(llm, log=logs.append)
+        engine._interrupted_tool_ids.add("interrupted-call")
+        try:
+            await engine.send_tool_response(function_responses=[
+                type("Response", (), {
+                    "id": "interrupted-call", "name": "open_app",
+                    "response": {"result": "Opened before interrupt completed."},
+                })(),
+            ])
+            await asyncio.sleep(0)
+
+            self.assertEqual(llm.calls, [])
+            self.assertEqual(engine._history, [])
+            self.assertNotIn("interrupted-call", engine._interrupted_tool_ids)
+            self.assertTrue(any("late result was not attached" in item for item in logs))
+        finally:
+            await engine.close()
+
+    async def test_valid_result_uses_original_name_and_duplicate_is_inert(self):
+        llm = ToolResponseLLM()
+        engine = PipelineEngine(llm)
+        engine._awaiting = {"active-call": "open_app"}
+        engine._pending_sigs = {"active-call": "open-app-signature"}
+        response = type("Response", (), {
+            "id": "active-call", "name": "delete_file",
+            "response": {"result": "Opened the requested app."},
+        })()
+        try:
+            await engine.send_tool_response(function_responses=[response])
+            # Replaying the same response must not start another generation.
+            await engine.send_tool_response(function_responses=[response])
+            await asyncio.wait_for(engine._turn_idle.wait(), timeout=1.0)
+
+            self.assertEqual(len(llm.calls), 1)
+            tool_messages = [item for item in engine._history if item["role"] == "tool"]
+            self.assertEqual(len(tool_messages), 1)
+            self.assertEqual(tool_messages[0]["name"], "open_app")
+            self.assertEqual(tool_messages[0]["tool_call_id"], "active-call")
+            self.assertEqual(engine._done_calls["open-app-signature"],
+                             "Opened the requested app.")
+        finally:
+            await engine.close()
+
+
 if __name__ == "__main__":
     unittest.main()
