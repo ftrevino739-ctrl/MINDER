@@ -223,17 +223,23 @@ def main() -> int:
                     "Provider setup does not explain missing voice input/output"
                 )
             provider_panel._pipe = {
-                "llm": "test-llm", "stt": "test-stt", "tts": "test-tts"
+                "stt": "whisper@local",
+                "llm": "openai_compat@openrouter",
+                "tts": "system_tts@system",
             }
             provider_panel._update_footer()
-            ready_footer = provider_panel._footer.text()
-            if not all(token in ready_footer for token in (
-                "CONFIGURED", "HEARING · test-stt", "THINKING · test-llm",
-                "SPEAKING · test-tts", "checked when the session connects",
+            configured_footer = provider_panel._footer.text()
+            if not all(token in configured_footer for token in (
+                "CONFIGURED",
+                "HEARING · Whisper on this computer",
+                "THINKING · OpenRouter",
+                "SPEAKING · This computer's own voices",
+                "checked when the session connects",
             )):
                 raise RuntimeError(
-                    "Provider setup does not identify the active HEARING, "
-                    "THINKING and SPEAKING services"
+                    "Provider setup does not identify the real service behind "
+                    "HEARING, THINKING and SPEAKING or overstates readiness: "
+                    + configured_footer
                 )
 
             unexpected = {"GitHub Copilot", "Codex"} & pills
