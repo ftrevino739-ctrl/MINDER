@@ -4,9 +4,10 @@ from pathlib import Path
 import unittest
 
 
-PROMPT = (
-    Path(__file__).resolve().parents[1] / "core" / "prompt.txt"
-).read_text(encoding="utf-8")
+PROMPT = " ".join(
+    (Path(__file__).resolve().parents[1] / "core" / "prompt.txt")
+    .read_text(encoding="utf-8").split()
+)
 
 
 class CorePromptContractTests(unittest.TestCase):
