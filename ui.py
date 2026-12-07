@@ -4773,6 +4773,7 @@ class RemoteKeyOverlay(QWidget):
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
+    _audio_input_sig = pyqtSignal(bool)     # actual HEARING availability from the session
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
@@ -4829,6 +4830,7 @@ class MainWindow(QMainWindow):
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self._muted            = False
+        self._audio_input_available = True
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
@@ -5059,6 +5061,7 @@ class MainWindow(QMainWindow):
 
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
+        self._audio_input_sig.connect(self._apply_audio_input_availability)
         self._content_sig.connect(self._show_content)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
@@ -7527,6 +7530,11 @@ class MainWindow(QMainWindow):
 
     def _set_muted(self, muted: bool, note: str = ""):
         muted = bool(muted)
+        if not self._audio_input_available:
+            self._log.append_log(
+                "SYS: HEARING is unavailable; configure a working speech recogniser first."
+            )
+            return
         if muted == self._muted:
             return
         self._muted = muted
@@ -7539,7 +7547,36 @@ class MainWindow(QMainWindow):
             self._apply_state("LISTENING")
             self._log.append_log("SYS: Microphone active." + (f" {note}" if note else ""))
 
+    def _apply_audio_input_availability(self, available: bool) -> None:
+        """Update the HUD and mic control from the engine's real input capability."""
+        self._audio_input_available = bool(available)
+        self._style_mute_btn()
+        if not self._audio_input_available and not self._muted:
+            self._apply_state("HEARING OFF")
+        elif self._audio_input_available and not self._muted:
+            self._apply_state("LISTENING")
+        elif self._muted:
+            self._apply_state("MUTED")
+
     def _style_mute_btn(self):
+        if not self._audio_input_available:
+            self._mute_btn.setEnabled(False)
+            self._mute_btn.setCursor(Qt.CursorShape.ArrowCursor)
+            self._mute_btn.setText("  HEARING UNAVAILABLE")
+            self._mute_btn.setToolTip(
+                "Configure a working speech-recognition provider in Model & Providers."
+            )
+            self._mute_btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: {C.PANEL2}; color: {C.TEXT_DIM};
+                    border: 1px solid {C.BORDER}; border-radius: 12px;
+                }}
+            """)
+            return
+
+        self._mute_btn.setEnabled(True)
+        self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mute_btn.setToolTip("Mute or unmute microphone input.")
         if self._muted:
             self._mute_btn.setText("  MICROPHONE MUTED")
             self._mute_btn.setStyleSheet(f"""
@@ -7858,7 +7895,13 @@ class JarvisUI:
         self._win.notify_phone_connected()
 
     def set_state(self, state: str):
+        if state == "LISTENING" and not self._win._audio_input_available:
+            state = "HEARING OFF"
         self._win._state_sig.emit(state)
+
+    def set_audio_input_available(self, available: bool) -> None:
+        """Thread-safe update from the engine's actual HEARING capability."""
+        self._win._audio_input_sig.emit(bool(available))
 
     def write_log(self, text: str):
         self._win._log_sig.emit(text)
