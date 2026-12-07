@@ -3799,9 +3799,25 @@ class ProvidersOverlay(_HudOverlay):
             brow.addWidget(self._btn(
                 ("⌃ LESS" if self._more.get(pid) else "⌄ MORE"),
                 lambda _=0, p=pid: self._toggle_more(p)))
-        if not decl.get("_available", True) and decl.get("install"):
-            brow.addWidget(self._btn(f"INSTALL {decl['install']}",
-                                     lambda _=0, p=pid: self._install(p), C.ACC2))
+        # Whisper is available as a provider because its hosted API backend
+        # needs only httpx. The local service has an extra optional runtime,
+        # faster-whisper, and must expose its installer independently of the
+        # provider-wide availability flag.
+        needs_install = not decl.get("_available", True)
+        install_package = str(decl.get("install") or "").strip()
+        if slot == "stt" and base == "whisper":
+            backend = str(
+                entry_values.get("backend") or stored.get("backend") or "local"
+            ).strip().casefold()
+            if backend == "local":
+                from importlib.util import find_spec
+                needs_install = needs_install or find_spec("faster_whisper") is None
+        if needs_install and install_package:
+            brow.addWidget(self._btn(
+                f"INSTALL {install_package}",
+                lambda _=0, p=pid: self._install(p),
+                C.ACC2,
+            ))
         brow.addStretch(1)
         holder = QWidget()
         holder.setStyleSheet("background: transparent; border: none;")
