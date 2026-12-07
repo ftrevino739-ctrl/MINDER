@@ -46,10 +46,16 @@ def submit_text(
 
     coroutine = None
     try:
-        coroutine = session.send_client_content(
-            turns={"role": "user", "parts": [{"text": message}]},
-            turn_complete=True,
-        )
+        text_sender = getattr(session, "send_text", None)
+        if callable(text_sender):
+            # Engines with a typed-text path can serialize the request and emit
+            # its transcript when the turn actually reaches the front.
+            coroutine = text_sender(message)
+        else:
+            coroutine = session.send_client_content(
+                turns={"role": "user", "parts": [{"text": message}]},
+                turn_complete=True,
+            )
         future: Future = asyncio.run_coroutine_threadsafe(coroutine, loop)
     except Exception as exc:
         if coroutine is not None:
