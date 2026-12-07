@@ -135,6 +135,25 @@ class XKiroTTS:
             raise RuntimeError("xKiro returned an empty or invalid MP3 audio response.")
         return pcm
 
+    async def warmup(self, log=None) -> bool:
+        """Validate the account and voice catalogue without requesting speech."""
+        try:
+            ready, detail = await asyncio.to_thread(self.probe)
+            if log:
+                log(
+                    f"SYS: xKiro voice ready — {detail}"
+                    if ready else
+                    f"ERR: xKiro voice not ready — {detail}"
+                )
+            return bool(ready)
+        except Exception as exc:
+            if log:
+                log(
+                    f"ERR: xKiro voice preflight failed — "
+                    f"{type(exc).__name__}: {str(exc)[:160]}"
+                )
+            return False
+
     async def speak(self, text: str, voice: str = "", language: str = "") -> AsyncIterator[bytes]:
         import httpx
         from .tts_system import _split
