@@ -945,6 +945,66 @@ def test_a_chosen_voice_downloads_itself():
           "download(" in src and "press TEST" not in src)
 
 
+def test_piper_voice_choices_never_fetch_on_the_ui_thread():
+    """The SPEAKING form reads a cache while Piper catalogues load in a worker."""
+    from unittest.mock import patch
+    from providers import tts_piper
+
+    section("[28] Piper voice choices do not block the UI")
+    cached = {
+        "en_US-lessac-medium": {"language": "en_US"},
+        "es_MX-claude-high": {"language": "es_MX"},
+    }
+    with (
+        patch.object(tts_piper, "_catalog", cached),
+        patch.object(tts_piper, "installed",
+                     return_value=["es_MX-claude-high"]),
+        patch.object(
+            tts_piper, "catalog",
+            side_effect=AssertionError("catalogue fetch called from UI"),
+        ),
+    ):
+        choices = tts_piper.choices_for("voice")
+
+    check("cached Piper voices are listed without a network fetch",
+          choices == ("es_MX-claude-high", "en_US-lessac-medium"),
+          repr(choices))
+    check("unrelated Piper fields do not request a voice list",
+          tts_piper.choices_for("speed") == ())
+
+
+async def test_pipeline_warmup_reports_component_failures():
+    """Optional speech setup errors are visible but do not throw away chat."""
+    from types import SimpleNamespace
+    from providers.engine_pipeline import PipelineEngine
+
+    section("[29] Speech warm-up failures are isolated and explained")
+
+    class BrokenSTT:
+        async def warmup(self, log=None):
+            raise RuntimeError("recognizer did not load")
+
+    class UnreadyTTS:
+        async def warmup(self, log=None):
+            return False
+
+    messages = []
+    engine = PipelineEngine(
+        SimpleNamespace(caps={"tools": False, "vision": False}),
+        BrokenSTT(),
+        UnreadyTTS(),
+        log=messages.append,
+    )
+    await engine.warmup()
+    check("HEARING warm-up failure names the microphone path",
+          any("HEARING did not finish preparing" in m for m in messages),
+          repr(messages))
+    check("SPEAKING false readiness names the voice path",
+          any("SPEAKING warm-up reported" in m for m in messages),
+          repr(messages))
+    await engine.close()
+
+
 def test_voice_folder_is_writable():
     """Not everybody installs into a folder they can write to."""
     from providers import tts_piper
@@ -1856,6 +1916,8 @@ async def main() -> int:
     test_local_models_get_a_smaller_prompt()
     test_voices_follow_the_language()
     await test_pipeline_passes_recognised_language_to_tts()
+    test_piper_voice_choices_never_fetch_on_the_ui_thread()
+    await test_pipeline_warmup_reports_component_failures()
     test_voice_folder_is_writable()
     test_a_chosen_voice_downloads_itself()
     # Qt panel behavior is verified separately on Windows; importing/destroying
