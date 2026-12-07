@@ -800,6 +800,13 @@ class JarvisLive:
     def _ui_wake_toggle(self, enable: bool) -> str:
         """Enable/disable wake word from the settings UI. Returns a status token."""
         if enable:
+            if (self._engine is not None
+                    and not bool(getattr(self._engine, "caps", {}).get("audio_in"))):
+                self.ui.write_log(
+                    "SYS: Wake word needs working HEARING / speech recognition. "
+                    "Set up HEARING first; typed requests still work."
+                )
+                return "unavailable"
             if not wake_is_ready():
                 return "need_download"
             if not self._ensure_wake_detector():
@@ -2643,6 +2650,25 @@ class JarvisLive:
                     )
 
             self._resolved_pipeline_parts = parts
+
+            # Wake detection is useful only when MINDER can also recognise the
+            # request that follows it. Preserve the saved preference, but pause
+            # it for this session and keep MINDER awake for typed chat until
+            # HEARING is configured. A later restart with STT restores it.
+            if parts["stt"] is None and self._wake_enabled:
+                self._wake_enabled = False
+                self._awake = True
+                if self._wake_detector is not None:
+                    try:
+                        self._wake_detector.stop()
+                    except Exception:
+                        pass
+                self.ui.write_log(
+                    "SYS: Wake word paused because HEARING is unavailable. "
+                    "MINDER remains awake for typed requests; configure HEARING "
+                    "to use voice wake-up."
+                )
+
             caps = dict(getattr(llm, "caps", {}) or {})
             caps["audio_in"] = parts["stt"] is not None
             caps["audio_out"] = parts["tts"] is not None
