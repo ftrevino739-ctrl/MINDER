@@ -269,7 +269,7 @@ class WhisperSTT:
         warm-up costs nothing but the wait it is moving off the critical path.
         """
         if self.backend != "local":
-            return
+            return True
         try:
             await self._ensure_model(log)
             t0 = time.monotonic()
@@ -278,10 +278,13 @@ class WhisperSTT:
             if log:
                 log(f"SYS: speech recognition warm "
                     f"({time.monotonic() - t0:.1f}s, paid once)")
+            return True
         except Exception as e:
             if log:
-                log(f"SYS: speech model not ready — {type(e).__name__}: "
-                    f"{str(e)[:100]}")
+                log(f"ERR: speech model not ready — {type(e).__name__}: "
+                    f"{str(e)[:160]}")
+            return False
+
 
     def probe(self) -> tuple[bool, str]:
         if self.backend == "api":
