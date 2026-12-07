@@ -1271,6 +1271,51 @@ def test_voices_follow_the_language():
           not _accepts_language(SystemTTS({})))
 
 
+async def test_pipeline_passes_recognised_language_to_tts():
+    """The recogniser's language must reach language-aware neural voices."""
+    from providers.engine_pipeline import PipelineEngine
+    from providers import audio as provider_audio
+
+    section("[14] The spoken language reaches TTS")
+    class STT:
+        detected_language = "es"
+
+    class LanguageAwareTTS:
+        def __init__(self):
+            self.languages = []
+        async def speak(self, text, voice="", language=""):
+            self.languages.append(language)
+            yield b"\\x00\\x00" * 240
+
+    class BasicTTS:
+        async def speak(self, text, voice=""):
+            yield b"\\x00\\x00" * 240
+
+    async def run_case(tts):
+        engine = PipelineEngine(
+            object(), stt=STT(), tts=tts, log=lambda _message: None
+        )
+        emitted = []
+        async def capture(message):
+            emitted.append(message)
+        engine._emit = capture
+        await engine._speak("Hola, ¿cómo estás?")
+        await engine.close()
+        return emitted
+
+    aware = LanguageAwareTTS()
+    emitted = await run_case(aware)
+    check("Spanish recognition is passed to a language-aware TTS",
+          aware.languages == ["es"], repr(aware.languages))
+    check("the TTS audio is emitted into the active session",
+          bool(emitted) and len(emitted) == 1)
+
+    basic = BasicTTS()
+    emitted_basic = await run_case(basic)
+    check("legacy TTS providers still work without a language argument",
+          bool(emitted_basic))
+
+
 def test_panel_settings_survive():
     """The settings panel: does what you choose come back?
 
@@ -1763,6 +1808,7 @@ async def main() -> int:
     test_reasoning_is_not_read_aloud()
     test_local_models_get_a_smaller_prompt()
     test_voices_follow_the_language()
+    await test_pipeline_passes_recognised_language_to_tts()
     test_voice_folder_is_writable()
     test_a_chosen_voice_downloads_itself()
     # Qt panel behavior is verified separately on Windows; importing/destroying
