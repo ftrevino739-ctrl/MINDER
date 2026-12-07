@@ -1758,6 +1758,14 @@ class JarvisLive:
             return
 
         def callback(indata, frames, time_info, status):
+            # A pipeline recogniser can fail its warm-up after the audio stream
+            # has opened. Re-check its capability on every callback so buffered
+            # speech is never sent to a backend that already reported failure.
+            active_engine = self._engine
+            if (active_engine is not None
+                    and not bool(active_engine.caps.get("audio_in"))):
+                return
+
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so MINDER can't respond to speech not addressed to it and
@@ -2754,6 +2762,46 @@ class JarvisLive:
             print(f"[MINDER] Provider setup required: {exc}")
             raise RuntimeError(f"MINDER provider setup required: {exc}") from exc
 
+    async def _warm_pipeline(self, engine) -> None:
+        """Warm the local audio providers and publish their verified readiness."""
+        await engine.warmup()
+        if self._engine is not engine:
+            return
+
+        audio_in = bool(engine.caps.get("audio_in"))
+        audio_out = bool(engine.caps.get("audio_out"))
+        if isinstance(self._engine_caps, dict):
+            self._engine_caps["audio_in"] = audio_in
+            self._engine_caps["audio_out"] = audio_out
+
+        # Rebuild the prompt with the capabilities that survived warm-up.
+        # update_config keeps PipelineEngine's current chat history intact.
+        try:
+            engine.update_config(self._build_config())
+        except Exception as exc:
+            self.ui.write_log(
+                f"ERR: Could not refresh local capability instructions ({exc})."
+            )
+
+        self.ui.set_audio_input_available(audio_in)
+        if not audio_in and self._wake_enabled:
+            self._wake_enabled = False
+            self._awake = True
+            if self._wake_detector is not None:
+                try:
+                    self._wake_detector.stop()
+                except Exception:
+                    pass
+            self.ui.write_log(
+                "SYS: Wake word paused because HEARING failed its warm-up. "
+                "Typed requests remain available; check HEARING and run TEST."
+            )
+        if not audio_out:
+            self.ui.write_log(
+                "SYS: SPEAKING is unavailable after warm-up. "
+                "Written replies remain available; check SPEAKING and run TEST."
+            )
+
     @asynccontextmanager
     async def _open_session(self, live_model: str, config):
         """The conversation, from whichever engine is configured.
@@ -2974,7 +3022,7 @@ class JarvisLive:
                     # seconds and every one after it 1.2 — and eight seconds of
                     # nothing is how a working assistant gets reported broken.
                     if self._engine is not None:
-                        tg.create_task(self._engine.warmup())
+                        tg.create_task(self._warm_pipeline(self._engine))
 
                     # Morning briefing — fires once per process launch (if enabled).
                     # Skipped in wake-word mode: it comes up asleep, and a briefing
