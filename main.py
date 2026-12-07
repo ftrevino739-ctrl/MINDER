@@ -2580,6 +2580,19 @@ class JarvisLive:
             if missing:
                 raise RuntimeError(f"{llm_id} needs: {', '.join(missing)}")
             llm = registry.build(llm_id, llm_cfg)
+            llm_caps = dict(getattr(llm, "caps", {}) or {})
+            if not llm_caps.get("tools"):
+                self.ui.write_log(
+                    f"ERR: {llm_id} does not support tool calling. "
+                    "MINDER can chat, but it cannot open apps or execute desktop "
+                    "actions with this model. Choose a model marked TOOLS."
+                )
+            elif llm_caps.get("tool_format") == "prompt":
+                self.ui.write_log(
+                    "SYS: This model uses prompt-generated JSON for actions. "
+                    "Tool routing is less reliable than native tool calling; "
+                    "choose a model marked TOOLS with native support when possible."
+                )
 
             # Vision must be settled before the tool declarations are composed.
             ensure = getattr(llm, "ensure_vision_known", None)
