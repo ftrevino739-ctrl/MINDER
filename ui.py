@@ -1945,8 +1945,10 @@ class PluginManagerOverlay(QWidget):
         intro = QLabel(
             "This list contains add-on Python skills in the /plugins folder. "
             "Built-in MINDER actions are separate and are not switched off here. "
-            "ON makes an approved add-on available after the conversation "
-            "reconnects; its source is checked again before it runs."
+            "ON makes an approved add-on available on the next request. "
+            "Gemini Live reconnects to refresh its tools; the local pipeline "
+            "updates in place and keeps your conversation. MINDER checks the "
+            "reviewed source before first use."
         )
         intro.setWordWrap(True)
         intro.setFont(QFont("Segoe UI", 8))
