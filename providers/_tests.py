@@ -1593,6 +1593,55 @@ def test_xkiro_model_catalog_shows_access_tiers():
           regular["mistralai/mistral-small-2603"] == "mistralai/mistral-small-2603")
 
 
+def test_openrouter_auto_requires_tool_support():
+    """Auto must never select a model that can chat but cannot operate MINDER."""
+    from providers.llm_openai import (
+        OpenAICompatLLM, _choose_openrouter_free_model,
+    )
+
+    section("[26] OpenRouter Auto requires native tool calling")
+    rows = [
+        {
+            "id": "provider/free-chat:free",
+            "supported_parameters": ["temperature"],
+            "context_length": 1_000_000,
+        },
+        {
+            "id": "provider/free-tools:free",
+            "supported_parameters": ["tools", "tool_choice"],
+            "context_length": 128_000,
+        },
+        {
+            "id": "provider/paid-tools",
+            "supported_parameters": ["tools", "tool_choice"],
+            "context_length": 2_000_000,
+        },
+    ]
+    selected = _choose_openrouter_free_model(rows)
+    check("Auto chooses a free model with native tool calling",
+          selected == "provider/free-tools:free", selected)
+    try:
+        _choose_openrouter_free_model([rows[0]])
+    except RuntimeError as exc:
+        refused = "could only chat" in str(exc).lower()
+    else:
+        refused = False
+    check("Auto refuses a free catalogue with no tool-capable model", refused)
+
+    client = OpenAICompatLLM.__new__(OpenAICompatLLM)
+    client.base = "https://openrouter.ai/api/v1"
+    client._model_rows = lambda timeout=8.0: rows
+    options = dict(client.model_options())
+    check("the model picker marks tool-capable free models",
+          "FREE" in options["provider/free-tools:free"]
+          and "TOOLS" in options["provider/free-tools:free"])
+    check("the model picker warns when a free model has no tools",
+          "NO TOOLS" in options["provider/free-chat:free"])
+    check("paid tool-capable models are not mislabeled free",
+          "PAID" in options["provider/paid-tools"]
+          and "TOOLS" in options["provider/paid-tools"])
+
+
 async def test_xkiro_tts_voice_and_audio_contract():
     """xKiro speech is optional, per-character, and returns speaker-ready PCM."""
     from providers import registry
@@ -1690,6 +1739,7 @@ async def main() -> int:
     test_coding_projects_use_minder_workspace()
     test_web_search_honors_selected_engine()
     test_xkiro_model_catalog_shows_access_tiers()
+    test_openrouter_auto_requires_tool_support()
     await test_xkiro_tts_voice_and_audio_contract()
 
     print(f"\n{'=' * 56}")
