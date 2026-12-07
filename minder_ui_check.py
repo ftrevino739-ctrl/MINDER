@@ -58,6 +58,21 @@ def main() -> int:
             raise RuntimeError("Composer cleared text after a rejected send")
         window.on_text_command = original_text_callback
 
+        # The microphone control and HUD must describe actual HEARING support,
+        # not just whether the mute flag is off.
+        ui.set_audio_input_available(False)
+        app.processEvents()
+        if window._mute_btn.isEnabled():
+            raise RuntimeError("Microphone control stayed enabled without HEARING")
+        if window._mute_btn.text().strip() != "HEARING UNAVAILABLE":
+            raise RuntimeError("Microphone control falsely claimed an active microphone")
+        if window.hud.state != "HEARING OFF":
+            raise RuntimeError("HUD falsely showed LISTENING without speech recognition")
+        ui.set_audio_input_available(True)
+        app.processEvents()
+        if not window._mute_btn.isEnabled() or window.hud.state != "LISTENING":
+            raise RuntimeError("HUD did not restore the microphone state when HEARING returned")
+
         if not window.isVisible():
             raise RuntimeError("MINDER main window did not become visible")
         if not window.windowTitle().startswith("MINDER"):
@@ -331,6 +346,7 @@ def main() -> int:
         print("[OK] Minimum/default window layouts: non-overlapping")
         print("[OK] Queued state update: delivered")
         print("[OK] Text composer: keeps drafts unless the session accepts the send")
+        print("[OK] HEARING state: HUD and microphone control reflect actual engine input")
         print("[OK] Nine glass overlays: constructed with safe fixtures")
         print("[OK] Model & Providers quick picks and OpenRouter Auto: constructed")
         print("RESULT: MINDER DESKTOP UI STARTUP PASSED")
