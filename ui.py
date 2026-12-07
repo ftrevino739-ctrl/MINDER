@@ -3250,8 +3250,6 @@ class ProvidersOverlay(_HudOverlay):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
-        if slot != "llm":
-            return row
 
         services = {}
         for provider_id, entry_id, entry, _decl in self._catalog(slot):
@@ -3260,20 +3258,35 @@ class ProvidersOverlay(_HudOverlay):
             label = " ".join(str(entry.get("label") or "").casefold().split())
             services[label] = self._sid(provider_id, entry_id)
 
-        # Auto is an OpenRouter model-selection mode, not a separate vendor.
-        # It is offered only while the real OpenRouter catalog entry is enabled.
-        featured = (
-            ("Auto", "openrouter", "auto"),
-            ("OpenRouter", "openrouter", "manual"),
-            ("Ollama", "ollama", ""),
-            ("llama.cpp", "llama.cpp", ""),
-            ("LM Studio", "lm studio", ""),
-            ("OpenAI", "openai api", ""),
-            ("Anthropic", "anthropic — messages api", ""),
-            ("ChatGPT", "chatgpt — sign in with chatgpt", ""),
-        )
+        # Each shortcut is a real service ID from the selected slot's registry
+        # catalogue. No button invents an adapter or bypasses enabled checks.
+        featured_by_slot = {
+            "llm": (
+                # Auto is a model-selection mode on the real OpenRouter service.
+                ("Auto", "openrouter", "auto"),
+                ("OpenRouter", "openrouter", "manual"),
+                ("Ollama", "ollama", ""),
+                ("llama.cpp", "llama.cpp", ""),
+                ("LM Studio", "lm studio", ""),
+                ("OpenAI", "openai api", ""),
+                ("Anthropic", "anthropic — messages api", ""),
+                ("ChatGPT", "chatgpt — sign in with chatgpt", ""),
+            ),
+            "stt": (
+                ("Whisper Local", "whisper on this computer", ""),
+                ("Groq Whisper", "groq whisper", ""),
+                ("OpenAI Whisper", "openai whisper", ""),
+            ),
+            "tts": (
+                ("System Voice", "this computer's own voices", ""),
+                ("Piper", "piper (on this computer)", ""),
+                ("ElevenLabs", "elevenlabs", ""),
+                ("xKiro", "xkiro · voice catalogue", ""),
+            ),
+        }
+        featured = featured_by_slot.get(slot, ())
         selected_model = ""
-        if selected_sid:
+        if slot == "llm" and selected_sid:
             selected_model = str(
                 self._provider_values_snapshot(selected_sid).get("model") or ""
             ).strip().casefold()
@@ -3282,18 +3295,21 @@ class ProvidersOverlay(_HudOverlay):
             target_sid = services.get(service_label)
             if not target_sid:
                 continue
-            active = (
-                selected_sid == target_sid
-                and (
-                    selected_model == "auto"
-                    if model == "auto"
-                    else (
-                        selected_model != "auto"
-                        if model == "manual"
-                        else True
+            if slot == "llm":
+                active = (
+                    selected_sid == target_sid
+                    and (
+                        selected_model == "auto"
+                        if model == "auto"
+                        else (
+                            selected_model != "auto"
+                            if model == "manual"
+                            else True
+                        )
                     )
                 )
-            )
+            else:
+                active = selected_sid == target_sid
             button = QPushButton(label)
             # State is represented by the selected style; buttons are actions,
             # not independent toggles that can leave several choices active.
@@ -3562,8 +3578,15 @@ class ProvidersOverlay(_HudOverlay):
             return f"{label}{'   —  ' + note if note else ''}"
 
         sid = self._pipe.get(slot, "")
-        if slot == "llm":
-            lay.addWidget(self._label("PROVIDER SELECTION", 7, C.TEXT_DIM, bold=True))
+        shortcut_titles = {
+            "stt": "QUICK HEARING SERVICES",
+            "llm": "QUICK THINKING SERVICES",
+            "tts": "QUICK SPEAKING SERVICES",
+        }
+        if slot in shortcut_titles:
+            lay.addWidget(self._label(
+                shortcut_titles[slot], 7, C.TEXT_DIM, bold=True
+            ))
             lay.addLayout(self._provider_pills(slot, sid))
             lay.addWidget(self._label("MORE SERVICES", 7, C.TEXT_DIM))
         box = self._service_combo(slot, ("— not set —", ""), fmt)
