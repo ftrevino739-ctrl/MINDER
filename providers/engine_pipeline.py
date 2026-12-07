@@ -518,46 +518,63 @@ class PipelineEngine:
         """Prepare HEARING and SPEAKING before the first conversation turn.
 
         Providers are warmed concurrently because speech recognition and speech
-        synthesis do not depend on each other. A failure in one optional voice
-        component must be visible without taking down typed conversation or the
-        other component.
+        synthesis do not depend on each other. Explicit failure removes only the
+        affected runtime capability; typed conversation and the other audio part
+        remain available.
         """
         parts = (
             ("stt", "HEARING", self._stt),
             ("tts", "SPEAKING", self._tts),
         )
 
-        async def prepare_one(slot: str, label: str, part) -> None:
+        async def prepare_one(slot: str, label: str, part):
             warm = getattr(part, "warmup", None) if part is not None else None
             if not callable(warm):
-                return
+                return None
             try:
-                result = await warm(self._log)
-                if result is False:
-                    self._log(
-                        f"ERR: {label} warm-up reported that it is not ready. "
-                        + (
-                            "Typed requests still work; check HEARING and run TEST."
-                            if slot == "stt"
-                            else "Written replies remain available; check SPEAKING and run TEST."
-                        )
-                    )
+                return await warm(self._log)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self._report(f"{label} warm-up", part, exc)
-                self._log(
-                    f"ERR: {label} did not finish preparing. "
-                    + (
-                        "Typed requests still work; check HEARING and run TEST."
-                        if slot == "stt"
-                        else "Written replies remain available; check SPEAKING and run TEST."
-                    )
-                )
+                return exc
 
-        await asyncio.gather(
-            *(prepare_one(slot, label, part) for slot, label, part in parts)
+        results = await asyncio.gather(
+            *(prepare_one(slot, label, part) for slot, label, part in parts),
+            return_exceptions=True,
         )
+        for (slot, label, part), result in zip(parts, results):
+            if part is None or not callable(getattr(part, "warmup", None)):
+                continue
+
+            failure = isinstance(result, BaseException) or result is False
+            if not failure:
+                continue
+
+            if slot == "stt":
+                self.caps["audio_in"] = False
+                # Do not later transcribe audio buffered while the recogniser
+                # was still loading or after its warm-up failed.
+                self._mic.clear()
+                self._mic_bytes = 0
+                self._mic_limit_reported = False
+                self._reset_vad()
+            else:
+                self.caps["audio_out"] = False
+
+            if isinstance(result, BaseException):
+                self._report(f"{label} warm-up", part, result)
+
+            detail = (
+                "Typed requests still work; microphone capture is disabled. "
+                "Check HEARING and run TEST."
+                if slot == "stt"
+                else "Written replies remain available. Check SPEAKING and run TEST."
+            )
+            reason = (
+                f" ({type(result).__name__}: {str(result)[:120]})"
+                if isinstance(result, BaseException) else ""
+            )
+            self._log(f"ERR: {label} is not ready{reason}. {detail}")
 
     # ── interruption ─────────────────────────────────────────────────────────
     def interrupt(self) -> None:
