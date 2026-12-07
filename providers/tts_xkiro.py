@@ -267,6 +267,10 @@ PROVIDER = {
     "label": "xKiro Voice",
     "hint": "Cloud speech · includes a Mexican Spanish voice · per-character billing",
     "requires": ("httpx",),
+    # The TTS factory also reuses this credential when its own key is blank.
+    # The registry's generic hosted-key validation must know about that same
+    # supported path, or it disables speech before the factory can use it.
+    "shared_api_key_from": "openai_compat@xkiro",
     "catalog": (
         {"id": "xkiro", "label": "xKiro · Voice catalogue",
          "note": "cloud · per character · daily allowance varies by plan",
