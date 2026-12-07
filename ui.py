@@ -3832,21 +3832,36 @@ class ProvidersOverlay(_HudOverlay):
     def _update_footer(self) -> None:
         if self._mode != "pipeline":
             self._footer.setText(
-                "Gemini Live. Nothing on this panel changes the conversation.")
+                "GEMINI LIVE  ·  microphone, reasoning, actions and spoken replies "
+                "share one session.")
             return
-        missing = [name for slot, _n, name, _w in self._SLOTS
-                   if not self._pipe.get(slot)]
-        if "THINKING" in missing:
+
+        missing = {slot for slot, _n, _name, _what in self._SLOTS
+                   if not self._pipe.get(slot)}
+        if "llm" in missing:
             self._footer.setText(
-                "  ② THINKING is not set — MINDER stays idle until you choose an LLM.")
-        elif missing:
-            words = " and ".join(f"{m.lower()}" for m in missing)
-            self._footer.setText(
-                f"Only {words} is missing — it will run, but you will type "
-                f"instead of speak, or read instead of listen.")
+                "THINKING OFF  ·  Choose a language model before MINDER can answer "
+                "or perform actions.")
+            return
+
+        notices = []
+        if "stt" in missing:
+            notices.append(
+                "HEARING OFF: microphone commands are disabled; typed messages "
+                "still work."
+            )
+        if "tts" in missing:
+            notices.append(
+                "SPEAKING OFF: replies appear as text; no voice is produced."
+            )
+        if notices:
+            self._footer.setText("  ".join(notices))
         else:
             self._footer.setText(
-                "All three set. SAVE & APPLY reconnects; the conversation is kept.")
+                "READY  ·  HEARING transcribes your voice  ·  THINKING chooses "
+                "answers and tools  ·  SPEAKING reads replies aloud. "
+                "SAVE & APPLY reconnects and keeps the conversation."
+            )
 
     # ── actions ──────────────────────────────────────────────────────────────
     def _live_choices(self, pid: str, key: str) -> tuple:
