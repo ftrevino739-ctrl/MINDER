@@ -1941,25 +1941,34 @@ class PluginManagerOverlay(QWidget):
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         lay.addWidget(hdr)
 
+        self._plugins = [dict(p) for p in (plugins or [])]
         intro = QLabel(
-            "Skills add abilities MINDER can call when you ask. OFF means the "
-            "assistant cannot use that skill. ON makes it available after the "
-            "conversation reconnects. Each enabled file is checked against its "
-            "reviewed source before it runs."
+            "This list contains add-on Python skills in the /plugins folder. "
+            "Built-in MINDER actions are separate and are not switched off here. "
+            "ON makes an approved add-on available after the conversation "
+            "reconnects; its source is checked again before it runs."
         )
         intro.setWordWrap(True)
         intro.setFont(QFont("Segoe UI", 8))
         intro.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         lay.addWidget(intro)
 
+        self._summary = QLabel()
+        self._summary.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._summary.setStyleSheet(
+            f"color: {C.PRI}; background: transparent; padding: 2px 0;"
+        )
+        self._summary.setTextFormat(Qt.TextFormat.PlainText)
+        lay.addWidget(self._summary)
+        self._refresh_summary()
+
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         lay.addWidget(sep)
 
-        if not plugins:
+        if not self._plugins:
             empty = QLabel(
-                "No extra skills found. Add a valid plugin file to /plugins "
-                "to give MINDER another capability."
+                "No add-on skills found. Built-in MINDER actions remain available."
             )
             empty.setFont(QFont("Courier New", 8))
             empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
@@ -1983,6 +1992,19 @@ class PluginManagerOverlay(QWidget):
         close_btn.clicked.connect(self.hide)
         lay.addWidget(close_btn)
         self.adjustSize()
+
+    def _refresh_summary(self) -> None:
+        total = len(self._plugins)
+        valid = sum(bool(p.get("valid")) for p in self._plugins)
+        active = sum(
+            bool(p.get("valid") and p.get("enabled"))
+            for p in self._plugins
+        )
+        off = valid - active
+        broken = total - valid
+        self._summary.setText(
+            f"{valid} VALID  ·  {active} ON  ·  {off} OFF  ·  {broken} BROKEN"
+        )
 
     def _build_row(self, p: dict) -> QHBoxLayout:
         row = QHBoxLayout(); row.setSpacing(8)
@@ -2061,6 +2083,12 @@ class PluginManagerOverlay(QWidget):
         new_val = not get_plugin_enabled(name, source_sha256)
         save_plugin_enabled(name, new_val, source_sha256)
         self._style_toggle(btn, new_val)
+        for plugin in self._plugins:
+            if (plugin.get("name") == name
+                    and plugin.get("source_sha256", "") == source_sha256):
+                plugin["enabled"] = new_val
+                break
+        self._refresh_summary()
         # Tool declarations are sent when a conversation session is built.
         # Refresh that session now; otherwise ON/OFF only changes the stored
         # preference and the current model keeps its stale skill list.
