@@ -228,8 +228,8 @@ def main() -> int:
             provider_panel._update_footer()
             ready_footer = provider_panel._footer.text()
             if not all(token in ready_footer for token in (
-                "READY", "HEARING · test-stt", "THINKING · test-llm",
-                "SPEAKING · test-tts",
+                "CONFIGURED", "HEARING · test-stt", "THINKING · test-llm",
+                "SPEAKING · test-tts", "checked when the session connects",
             )):
                 raise RuntimeError(
                     "Provider setup does not identify the active HEARING, "
