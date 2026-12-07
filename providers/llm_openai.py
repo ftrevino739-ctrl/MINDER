@@ -259,6 +259,22 @@ def _is_free_model(row: dict) -> bool:
     return str(row.get("id") or "").casefold().endswith(":free")
 
 
+def _openrouter_tool_support(row: dict) -> tuple[bool, str]:
+    """Whether OpenRouter explicitly advertises the complete native tool API."""
+    supported = row.get("supported_parameters")
+    if not isinstance(supported, (list, tuple, set)):
+        return False, "OpenRouter did not report the model's supported parameters."
+
+    parameters = {str(item).strip() for item in supported if str(item).strip()}
+    missing = sorted({"tools", "tool_choice"} - parameters)
+    if missing:
+        return False, (
+            "OpenRouter does not advertise native tool calling "
+            f"(missing {', '.join(missing)})."
+        )
+    return True, ""
+
+
 def _choose_openrouter_free_model(rows: list[dict]) -> str:
     """Choose only a confirmed-free model that supports this app's tool payload.
 
@@ -272,11 +288,7 @@ def _choose_openrouter_free_model(rows: list[dict]) -> str:
             "OpenRouter returned no confirmed free models. Choose a model manually."
         )
 
-    required = {"tools", "tool_choice"}
-    capable = [
-        row for row in free
-        if required.issubset(set(row.get("supported_parameters") or ()))
-    ]
+    capable = [row for row in free if _openrouter_tool_support(row)[0]]
     if not capable:
         raise RuntimeError(
             "OpenRouter has free models, but none advertise native tool calling "
@@ -770,6 +782,50 @@ class OpenAICompatLLM:
                 label = model_id
             options.append((model_id, label))
         return sorted(options, key=lambda item: item[0].casefold())
+
+    def ensure_tools_known(self) -> tuple[bool, str] | None:
+        """Fail closed for manually selected OpenRouter models without verified tools.
+
+        Other OpenAI-compatible endpoints do not expose a common capability
+        catalogue, so their declared adapter contract remains unchanged. For
+        OpenRouter, /models provides per-model supported_parameters and is the
+        authoritative source for the native tools/tool_choice pair.
+        """
+        host = self.base.partition("://")[2].partition("/")[0].split(":")[0].lower()
+        if host != "openrouter.ai":
+            return None
+
+        # Auto already has a strict resolver: it either returns a confirmed-free
+        # model with native tools or raises. Preserve that failure instead of
+        # silently turning an unavailable Auto choice into chat-only mode.
+        model = self._resolve_model() if self._auto_model else self.model
+        if not model:
+            self.caps["tools"] = False
+            return False, "No OpenRouter model is selected."
+
+        if not self.caps.get("tools"):
+            return False, "Native tool calling is disabled in the provider settings."
+
+        try:
+            rows = self._model_rows(timeout=8.0)
+        except Exception as exc:
+            self.caps["tools"] = False
+            return False, (
+                "OpenRouter model capabilities could not be verified: "
+                + _terse(str(exc), 120)
+            )
+
+        row = next(
+            (item for item in rows if str(item.get("id") or "") == model),
+            None,
+        )
+        if row is None:
+            self.caps["tools"] = False
+            return False, f"OpenRouter returned no capability record for '{model}'."
+
+        supported, detail = _openrouter_tool_support(row)
+        self.caps["tools"] = supported
+        return supported, detail
 
     # A 1x1 transparent PNG — 68 bytes, the smallest thing that is a real image.
     _PIXEL = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
