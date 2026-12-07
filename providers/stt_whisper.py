@@ -316,7 +316,7 @@ PROVIDER = {
     # is first and is the one that needs no account, no key and no connection.
     "catalog": (
         {"id": "local", "label": "Whisper on this computer",
-         "note": "free · private · runs on the CPU", "local": True,
+         "note": "free · private · CPU · installs faster-whisper once", "local": True,
          "values": {"backend": "local", "base_url": "", "api_key": ""}},
         {"id": "groq", "label": "Groq Whisper",
          "note": "cloud · free tier available · Groq account limits apply", "local": False,
