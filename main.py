@@ -1042,9 +1042,12 @@ class JarvisLive:
         # The operation title and tool result may contain filenames, page text
         # or other data. Keep them in the untrusted-data boundary; only the
         # application-authored status and reporting instruction are trusted.
+        detail_text = str(detail or "")
+        if len(detail_text) > 12_000:
+            detail_text = detail_text[:12_000] + "\n[remaining result text omitted]"
         data = outcome.untrusted(
             "confirmation_result",
-            f"operation={title}\nresult={detail}",
+            f"operation={title}\nresult={detail_text}",
         )
         message = (
             "[CONFIRMATION_RESULT]\n"
@@ -1063,6 +1066,8 @@ class JarvisLive:
         accepted = submit_text(
             self._loop, self.session, message, on_error=report
         )
+        if accepted and not self.ui.muted:
+            self.ui.set_state("THINKING")
         if not accepted:
             self.ui.write_log(
                 f"SYS: Confirmation result for '{title}' could not be returned "
