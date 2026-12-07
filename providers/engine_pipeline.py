@@ -62,6 +62,8 @@ from .base import DEFAULT_CAPS, FunctionCall, Msg
 # is close enough for a budget whose only job is to stay well inside a context
 # window.
 _DEFAULT_HISTORY_CHARS = 24_000
+_MAX_RESTORED_HISTORY_MESSAGES = 16
+_MAX_RESTORED_HISTORY_CHARS = 6_000
 
 # ── Finding the end of a turn ────────────────────────────────────────────────
 # Gemini Live decides this on the server: it hears the user stop and closes the
@@ -250,6 +252,51 @@ class PipelineEngine:
         return out
 
     # ── history ──────────────────────────────────────────────────────────────
+    def restore_history(self, messages) -> int:
+        """Restore a small, text-only tail from this process after a reconnect.
+
+        Tool-call payloads, tool results, images and incomplete trailing user
+        turns are deliberately not replayed. Replaying an interrupted tool call
+        could repeat a desktop side effect; a short completed text exchange is
+        safer and still gives the model useful conversational context.
+        """
+        if self._history or self._gen is not None:
+            raise RuntimeError("history can only be restored into a fresh pipeline")
+
+        restored: list[dict[str, str]] = []
+        for item in messages or ():
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip().lower()
+            content = item.get("content")
+            if role not in {"user", "assistant"} or not isinstance(content, str):
+                continue
+            content = content.strip()
+            if not content:
+                continue
+            restored.append({"role": role, "content": content})
+
+        restored = restored[-_MAX_RESTORED_HISTORY_MESSAGES:]
+        # Start at a user turn. A leading assistant-only proactive message is
+        # not useful context when detached from the event that caused it.
+        while restored and restored[0]["role"] != "user":
+            restored.pop(0)
+        # Never replay a user turn whose answer was not completed before the
+        # reconnect. In particular, do not retry a possibly in-flight action.
+        while restored and restored[-1]["role"] != "assistant":
+            restored.pop()
+
+        total = sum(len(item["content"]) for item in restored)
+        while restored and total > _MAX_RESTORED_HISTORY_CHARS:
+            removed = restored.pop(0)
+            total -= len(removed["content"])
+            while restored and restored[0]["role"] != "user":
+                removed = restored.pop(0)
+                total -= len(removed["content"])
+
+        self._history = restored
+        return len(restored)
+
     def _messages(self) -> list[dict]:
         msgs = [{"role": "system", "content": self._system}] if self._system else []
         return msgs + self._trimmed()
