@@ -4863,6 +4863,7 @@ class MainWindow(QMainWindow):
         self.on_interrupt      = None   # callable: () -> None — stop MINDER mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
+        self.on_skills_change = None        # callable: () -> None — refresh declared skills
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
@@ -7539,8 +7540,8 @@ class MainWindow(QMainWindow):
         self._log.append_log(
             "SYS: Skill updated — reconnecting so MINDER can use the new abilities."
         )
-        if self.on_audio_device_change:
-            self.on_audio_device_change()
+        if self.on_skills_change:
+            self.on_skills_change()
 
     def _open_plugin_settings(self):
         sections = self.get_plugin_settings() if self.get_plugin_settings else []
@@ -7893,6 +7894,14 @@ class JarvisUI:
     @on_audio_device_change.setter
     def on_audio_device_change(self, cb):
         self._win.on_audio_device_change = cb
+
+    @property
+    def on_skills_change(self):
+        return self._win.on_skills_change
+
+    @on_skills_change.setter
+    def on_skills_change(self, cb):
+        self._win.on_skills_change = cb
 
     def show_confirm(self, title: str, detail: str) -> None:
         """Thread-safe: raise the irreversible-action gate. Called from action
