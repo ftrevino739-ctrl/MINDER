@@ -712,6 +712,16 @@ class JarvisLive:
             notify=lambda msg: self.ui.write_log(f"SYS: {msg}"),
         )
         self.ui.get_plugins = self._plugin_registry.list_for_ui
+        self.ui.get_actions = lambda: [
+            {
+                "name": str(tool.get("name") or ""),
+                "description": str(tool.get("description") or ""),
+                "file": "MINDER core",
+                "valid": True,
+                "always_available": True,
+            }
+            for tool in TOOL_DECLARATIONS
+        ] + self._action_registry.list_for_ui()
         self.ui.get_plugin_settings = self._plugin_registry.settings_schemas  # ⚙ settings tab
         self.ui.request_say = self.plugin_say   # plugins: mid-task speech channel
 
