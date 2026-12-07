@@ -56,7 +56,7 @@ class HostedWhisperLanguageTests(unittest.TestCase):
         recognizer = self._recognizer("whisper-1")
 
         with patch("httpx.Client", return_value=client):
-            result = recognizer._api_blocking(b"\\x00\\x00" * 16_000, 16_000)
+            result = recognizer._api_blocking(b"\x00\x00" * 16_000, 16_000)
 
         self.assertEqual(result, "Abre el navegador, por favor.")
         self.assertEqual(client.calls[0]["data"]["response_format"], "verbose_json")
@@ -69,7 +69,7 @@ class HostedWhisperLanguageTests(unittest.TestCase):
         recognizer = self._recognizer("gpt-4o-transcribe", "es-MX")
 
         with patch("httpx.Client", return_value=client):
-            result = recognizer._api_blocking(b"\\x00\\x00" * 16_000, 16_000)
+            result = recognizer._api_blocking(b"\x00\x00" * 16_000, 16_000)
 
         self.assertEqual(result, "Abre el navegador.")
         self.assertEqual(client.calls[0]["data"]["response_format"], "json")
@@ -87,7 +87,7 @@ class HostedWhisperLanguageTests(unittest.TestCase):
         recognizer = self._recognizer("whisper-large-v3-turbo")
 
         with patch("httpx.Client", return_value=client):
-            result = recognizer._api_blocking(b"\\x00\\x00" * 16_000, 16_000)
+            result = recognizer._api_blocking(b"\x00\x00" * 16_000, 16_000)
 
         self.assertEqual(result, "Hola, MINDER.")
         self.assertEqual(
