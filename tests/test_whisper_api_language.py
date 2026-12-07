@@ -38,6 +38,15 @@ class FakeHTTPClient:
         return self.responses.pop(0)
 
 
+class CaptureLanguageTTS:
+    def __init__(self):
+        self.languages = []
+
+    async def speak(self, text, language=""):
+        self.languages.append(language)
+        yield b"\\x00\\x01" * 100
+
+
 class HostedWhisperLanguageTests(unittest.TestCase):
     def _recognizer(self, model="whisper-1", language=""):
         return WhisperSTT({
@@ -102,6 +111,27 @@ class HostedWhisperLanguageTests(unittest.TestCase):
         self.assertEqual(_language_code("English"), "en")
         self.assertEqual(_language_code("zh"), "zh")
         self.assertEqual(_language_code(""), "")
+
+class HostedLanguageToSpeechTests(unittest.IsolatedAsyncioTestCase):
+    async def test_detected_spanish_reaches_the_selected_tts_provider(self):
+        client = FakeHTTPClient([FakeResponse({
+            "text": "Abre el navegador, por favor.",
+            "language": "Spanish",
+        })])
+        recognizer = HostedWhisperLanguageTests()._recognizer("whisper-1")
+        with patch("httpx.Client", return_value=client):
+            recognizer._api_blocking(b"\\x00\\x00" * 16_000, 16_000)
+
+        from types import SimpleNamespace
+        from providers.engine_pipeline import PipelineEngine
+
+        tts = CaptureLanguageTTS()
+        engine = PipelineEngine(SimpleNamespace(caps={}), stt=recognizer, tts=tts)
+        try:
+            await engine._speak("Claro, abriendo el navegador.")
+            self.assertEqual(tts.languages, ["es"])
+        finally:
+            await engine.close()
 
 
 if __name__ == "__main__":
