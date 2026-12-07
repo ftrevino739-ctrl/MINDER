@@ -2932,9 +2932,9 @@ class JarvisLive:
                 _resumed_with = self._resume_handle is not None
 
                 # Decided BEFORE the config is built, because the tool
-                # declarations depend on what the engine can serve. On a default
-                # install this returns None in a few microseconds and nothing
-                # below behaves any differently.
+                # declarations depend on what the engine can serve. Only an
+                # explicitly selected Gemini Live session returns None; the
+                # default provider pipeline supplies its measured capabilities.
                 self._engine_caps = self._resolve_engine_caps()
                 self.ui.set_audio_input_available(
                     self._engine_caps is None
