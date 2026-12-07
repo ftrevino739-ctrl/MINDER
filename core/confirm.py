@@ -66,12 +66,18 @@ _lock = threading.Lock()
 _show_cb: Optional[Callable[[str, str], None]] = None
 _hide_cb: Optional[Callable[[], None]] = None
 _log_cb:  Optional[Callable[[str], None]] = None
+_result_cb: Optional[Callable[[str, str, str], None]] = None
 
 
-def bind(show, hide, log=None) -> None:
-    """Wire this module to the HUD. Called once from main.py at startup."""
-    global _show_cb, _hide_cb, _log_cb
-    _show_cb, _hide_cb, _log_cb = show, hide, log
+def bind(show, hide, log=None, on_result=None) -> None:
+    """Wire the HUD and the conversation's completion channel.
+
+    on_result(title, status, detail) is called after the human decision and
+    after the deferred operation has actually finished. It must not perform
+    UI work directly; main.py uses it to queue a message on the session loop.
+    """
+    global _show_cb, _hide_cb, _log_cb, _result_cb
+    _show_cb, _hide_cb, _log_cb, _result_cb = show, hide, log, on_result
 
 
 def _log(msg: str) -> None:
@@ -80,6 +86,17 @@ def _log(msg: str) -> None:
             _log_cb(msg)
         except Exception:
             pass
+
+
+def _notify_result(p: _Pending, status: str, detail: str) -> None:
+    """Return the human decision and real operation outcome to the conversation."""
+    callback = _result_cb
+    if callback is None:
+        return
+    try:
+        callback(p.title, status, str(detail or ""))
+    except Exception as exc:
+        _log(f"ERR: Could not return confirmation result to the conversation — {type(exc).__name__}")
 
 
 def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
@@ -146,11 +163,12 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
 
 
 def resolve(accepted: bool) -> None:
-    """Called by the UI when the user presses CONFIRM or CANCEL.
+    """Resolve the one visible human decision and report its final outcome.
 
-    Runs the stored callable on a worker thread — this is invoked from the Qt
-    thread, and shutting the machine down from inside a button handler would
-    freeze the interface on its way out."""
+    The operation still runs off the Qt thread. Its result is then sent back
+    through on_result so the same assistant that requested approval can explain
+    what happened in the user's language.
+    """
     global _pending
 
     with _lock:
@@ -166,19 +184,27 @@ def resolve(accepted: bool) -> None:
         return
 
     if time.monotonic() - p.at > TIMEOUT_SECONDS:
+        detail = "The confirmation expired before the operation was approved. Nothing was executed."
         _log(f"SYS: Confirmation expired — {p.title}")
+        _notify_result(p, "expired", detail)
         return
 
     if not accepted:
+        detail = "The user cancelled the operation. Nothing was executed."
         _log(f"SYS: Cancelled — {p.title}")
+        _notify_result(p, "cancelled", detail)
         return
 
     def _worker():
         try:
-            result = p.run() or "Done."
-            _log(f"SYS: Confirmed — {p.title}. {result}")
-        except Exception as e:
-            _log(f"ERR: {p.title} failed — {e}")
+            result = p.run()
+            detail = str(result) if result is not None else "The operation returned without a result."
+            _log(f"SYS: Confirmed — {p.title}. {detail}")
+            _notify_result(p, "completed", detail)
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            _log(f"ERR: {p.title} failed — {detail}")
+            _notify_result(p, "failed", detail)
 
     threading.Thread(target=_worker, daemon=True,
                      name=f"confirm-{p.key}").start()
