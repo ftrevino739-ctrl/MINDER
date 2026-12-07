@@ -175,6 +175,7 @@ class SerialQueueLLM:
         self.first_started = asyncio.Event()
         self.release_first = asyncio.Event()
         self.second_started = asyncio.Event()
+        self.third_started = asyncio.Event()
 
     async def chat(self, messages, tools):
         index = len(self.calls)
@@ -184,6 +185,8 @@ class SerialQueueLLM:
             await self.release_first.wait()
         elif index == 1:
             self.second_started.set()
+        elif index == 2:
+            self.third_started.set()
         yield {"text": f"Reply {index + 1}."}
 
 
@@ -226,6 +229,50 @@ class PipelineQueueTests(unittest.IsolatedAsyncioTestCase):
                 if event.server_content and event.server_content.input_transcription
             ]
             self.assertEqual(transcripts, ["First request", "Second request"])
+        finally:
+            await engine.close()
+
+    async def test_simultaneous_waiters_keep_fifo_history_order(self):
+        llm = SerialQueueLLM()
+        engine = PipelineEngine(llm)
+        try:
+            await engine.send_text("First request")
+            await asyncio.wait_for(llm.first_started.wait(), timeout=1.0)
+
+            second = asyncio.create_task(engine.send_text("Second request"))
+            third = asyncio.create_task(engine.send_text("Third request"))
+            await asyncio.sleep(0.02)
+
+            self.assertFalse(second.done())
+            self.assertFalse(third.done())
+            self.assertEqual(
+                [item["content"] for item in engine._history if item["role"] == "user"],
+                ["First request"],
+            )
+
+            llm.release_first.set()
+            await asyncio.wait_for(asyncio.gather(second, third), timeout=2.0)
+            await asyncio.wait_for(llm.third_started.wait(), timeout=1.0)
+            await asyncio.wait_for(engine._turn_idle.wait(), timeout=1.0)
+
+            self.assertEqual(
+                llm.calls[1],
+                [
+                    {"role": "user", "content": "First request"},
+                    {"role": "assistant", "content": "Reply 1."},
+                    {"role": "user", "content": "Second request"},
+                ],
+            )
+            self.assertEqual(
+                llm.calls[2],
+                [
+                    {"role": "user", "content": "First request"},
+                    {"role": "assistant", "content": "Reply 1."},
+                    {"role": "user", "content": "Second request"},
+                    {"role": "assistant", "content": "Reply 2."},
+                    {"role": "user", "content": "Third request"},
+                ],
+            )
         finally:
             await engine.close()
 
