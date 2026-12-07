@@ -1006,8 +1006,11 @@ async def test_pipeline_warmup_reports_component_failures():
     check(
         "SPEAKING false readiness leaves written replies available",
         not engine.caps["audio_out"]
-        and any("SPEAKING is not ready" in m and "written replies remain available" in m
-                for m in messages),
+        and any(
+            "SPEAKING is not ready" in m
+            and "written replies remain available" in m.casefold()
+            for m in messages
+        ),
         repr(messages),
     )
     await engine.close()
