@@ -20,8 +20,9 @@ class SpeechRecognitionFeedbackTests(unittest.IsolatedAsyncioTestCase):
             EmptyRecognizer(),
             log=messages.append,
         )
-        # One second of captured mono int16 PCM at the microphone rate.
-        engine._mic = [bytes(16_000 * 2)]
+        # A short 300 ms command is still long enough to be intentional.
+        # Do not silently swallow it when the recognizer returns no words.
+        engine._mic = [bytes(int(16_000 * 0.3) * 2)]
         engine._mic_bytes = len(engine._mic[0])
 
         result = await engine.flush_microphone(sample_rate=16_000)
@@ -34,6 +35,24 @@ class SpeechRecognitionFeedbackTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(engine._history)
 
+        await engine.close()
+
+    async def test_short_intentional_audio_gets_feedback(self):
+        messages = []
+        engine = PipelineEngine(
+            SimpleNamespace(caps={}),
+            EmptyRecognizer(),
+            log=messages.append,
+        )
+        engine._mic = [bytes(int(16_000 * 0.3) * 2)]
+        engine._mic_bytes = len(engine._mic[0])
+
+        self.assertEqual(await engine.flush_microphone(sample_rate=16_000), "")
+        self.assertTrue(
+            any("couldn't recognise any words" in item.lower()
+                for item in messages),
+            messages,
+        )
         await engine.close()
 
     async def test_empty_buffer_does_not_emit_a_false_recognition_warning(self):
