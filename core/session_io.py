@@ -27,6 +27,7 @@ def submit_text(
     text: str,
     *,
     on_error: Callable[[str], None] | None = None,
+    user_input: bool = False,
 ) -> bool:
     """Queue one text turn on the active Live or PipelineEngine session.
 
@@ -47,9 +48,9 @@ def submit_text(
     coroutine = None
     try:
         text_sender = getattr(session, "send_text", None)
-        if callable(text_sender):
-            # Engines with a typed-text path can serialize the request and emit
-            # its transcript when the turn actually reaches the front.
+        if user_input and callable(text_sender):
+            # Only genuine user input is transcribed into the activity log.
+            # App-generated confirmations and alerts remain internal messages.
             coroutine = text_sender(message)
         else:
             coroutine = session.send_client_content(
