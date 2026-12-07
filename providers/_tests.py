@@ -727,6 +727,35 @@ def test_audio():
           audio.to_float32(b"\x00\x01\x02").size == 1)
 
 
+def test_whisper_preflight_checks_the_selected_backend():
+    """Do not advertise HEARING when the lazy local runtime is missing."""
+    from unittest.mock import patch
+    from providers import stt_whisper
+    from providers.stt_whisper import WhisperSTT
+
+    section("[27] Whisper readiness matches the selected backend")
+    local = WhisperSTT({"backend": "local"})
+    with patch.object(stt_whisper, "find_spec", return_value=None):
+        ready, detail = local.probe()
+    check("local Whisper is unavailable without faster-whisper",
+          not ready and "not installed" in detail.lower(), detail)
+
+    with patch.object(stt_whisper, "find_spec", return_value=object()):
+        ready, detail = local.probe()
+    check("local Whisper is ready when faster-whisper is installed",
+          ready and "base on cpu" in detail.lower(), detail)
+
+    cloud = WhisperSTT({
+        "backend": "api",
+        "base_url": "https://api.groq.com/openai/v1",
+        "api_key": "test-only",
+    })
+    with patch.object(stt_whisper, "find_spec", return_value=None):
+        ready, detail = cloud.probe()
+    check("the cloud STT backend does not require the local runtime",
+          ready and "first use" in detail.lower(), detail)
+
+
 async def test_failures_name_the_part():
     """Three services can fail; the log has to say which, and where."""
     from providers.engine_pipeline import PipelineEngine
@@ -1719,6 +1748,7 @@ async def main() -> int:
     test_vision_is_asked_not_guessed()
     test_schema()
     test_audio()
+    test_whisper_preflight_checks_the_selected_backend()
     await test_failures_name_the_part()
     test_addresses()
     test_costs_nothing_when_unused()
