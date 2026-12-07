@@ -558,44 +558,72 @@ class PipelineEngine:
         if self._closed:
             return
         self._bind_loop()
-        started = self._timing.get("tool_at")
-        if started:
-            self._tick("tools", time.monotonic() - started)
-            self._timing["tool_names"] = ", ".join(
-                sorted(set(self._awaiting.values()))) or ""
-        interrupted_flags: list[bool] = []
+        accepted_names: list[str] = []
+        accepted = 0
         for fr in function_responses or []:
-            call_id = str(getattr(fr, "id", "") or "")
-            name = str(getattr(fr, "name", "") or self._awaiting.get(call_id, ""))
+            call_id = str(getattr(fr, "id", "") or "").strip()
+            supplied_name = str(getattr(fr, "name", "") or "").strip()
             payload = getattr(fr, "response", None)
             if isinstance(payload, dict) and "result" in payload:
                 payload = payload["result"]
-            was_interrupted = bool(call_id and call_id in self._interrupted_tool_ids)
-            if was_interrupted:
-                self._interrupted_tool_ids.discard(call_id)
-            interrupted_flags.append(was_interrupted)
-            sig = getattr(self, "_pending_sigs", {}).pop(call_id, "")
-            if sig and not was_interrupted:
-                self._done_calls[sig] = _stringify(payload)
-            if was_interrupted:
-                self._log(
-                    f"SYS: {name or 'A tool'} finished after its turn was interrupted; "
-                    "the late result was not attached to a later conversation turn."
-                )
-            else:
-                self._history.append({
-                    "role": "tool",
-                    "tool_call_id": call_id or name,
-                    "name": name,
-                    "content": _stringify(payload),
-                })
-            self._awaiting.pop(call_id, None)
 
-        # Only ask the model again once every active call it made has an answer.
-        # A batch containing only late responses for the interrupted turn is
-        # recorded in history but must not revive that answer.
-        all_results_were_interrupted = bool(interrupted_flags) and all(interrupted_flags)
-        if not self._awaiting and not all_results_were_interrupted:
+            if not call_id:
+                self._log(
+                    "SYS: Ignored a tool result without its call ID; "
+                    "it cannot be matched safely to an active request."
+                )
+                continue
+
+            if call_id in self._interrupted_tool_ids:
+                self._interrupted_tool_ids.discard(call_id)
+                self._pending_sigs.pop(call_id, None)
+                self._log(
+                    f"SYS: {supplied_name or 'A tool'} finished after its turn was "
+                    "interrupted; the late result was not attached to a later "
+                    "conversation turn."
+                )
+                continue
+
+            # Only accept a result for a call this engine actually issued and
+            # is still waiting for. Unknown, duplicate and stale IDs must not
+            # become orphan tool messages or wake a fresh model generation.
+            name = self._awaiting.get(call_id)
+            if name is None:
+                self._log(
+                    f"SYS: Ignored an untracked or duplicate tool result "
+                    f"({call_id[:48]}); no active call is waiting for it."
+                )
+                continue
+
+            if supplied_name and supplied_name != name:
+                self._log(
+                    f"SYS: Tool result name mismatch for {call_id[:48]}; "
+                    f"kept the original call name '{name}'."
+                )
+
+            sig = self._pending_sigs.pop(call_id, "")
+            if sig:
+                self._done_calls[sig] = _stringify(payload)
+            self._history.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": name,
+                "content": _stringify(payload),
+            })
+            self._awaiting.pop(call_id, None)
+            accepted += 1
+            accepted_names.append(name)
+
+        if accepted:
+            started = self._timing.get("tool_at")
+            if started:
+                self._tick("tools", time.monotonic() - started)
+                self._timing["tool_names"] = ", ".join(sorted(set(accepted_names)))
+
+        # Continue only when this batch actually completed one or more calls
+        # owned by the current turn, and every call in that turn has a result.
+        # Late, unknown, missing-ID and duplicate responses are inert.
+        if accepted and not self._awaiting:
             self._start_generation()
 
     async def receive(self) -> AsyncIterator[Msg]:
