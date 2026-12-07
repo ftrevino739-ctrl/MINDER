@@ -7551,9 +7551,39 @@ class MainWindow(QMainWindow):
             self._log.append_log("SYS: Microphone active." + (f" {note}" if note else ""))
 
     def _apply_audio_input_availability(self, available: bool) -> None:
-        """Update the HUD and mic control from the engine's real input capability."""
+        """Update every voice-input control from the engine's real capability."""
         self._audio_input_available = bool(available)
         self._style_mute_btn()
+
+        # Do not leave voice controls looking actionable when this engine
+        # cannot accept microphone audio. Typed chat remains independent.
+        if hasattr(self, "_ptt_btn"):
+            self._ptt_btn.setEnabled(self._audio_input_available)
+            if self._audio_input_available:
+                self._refresh_talk_btns()
+            else:
+                self._ptt_btn.setText("  PUSH-TO-TALK: HEARING REQUIRED")
+                self._ptt_btn.setToolTip(
+                    "Configure a working speech recogniser before using push-to-talk."
+                )
+
+        if hasattr(self, "_wake_btn"):
+            self._wake_btn.setEnabled(self._audio_input_available)
+            if self._audio_input_available:
+                self._refresh_wake_btns()
+            else:
+                self._wake_btn.setText("  WAKE WORD: HEARING REQUIRED")
+                self._wake_btn.setToolTip(
+                    "Wake word can only listen for a phrase when speech recognition is configured."
+                )
+                self._wake_btn.setStyleSheet(
+                    f"QPushButton {{ background: transparent; color: {C.TEXT_DIM}; "
+                    f"border: 1px solid {C.BORDER}; border-radius: 12px; "
+                    f"text-align: left; padding: 0 8px; }}"
+                )
+                if hasattr(self, "_wake_sleep_btn"):
+                    self._wake_sleep_btn.hide()
+
         if not self._audio_input_available and not self._muted:
             self._apply_state("HEARING OFF")
         elif self._audio_input_available and not self._muted:
