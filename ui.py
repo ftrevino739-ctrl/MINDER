@@ -1927,7 +1927,8 @@ class PluginManagerOverlay(QWidget):
     changed = pyqtSignal()
     _OW = 420
 
-    def __init__(self, plugins: list[dict], parent=None):
+    def __init__(self, plugins: list[dict], actions: list[dict] | None = None,
+                 parent=None):
         super().__init__(parent)
         _apply_glass_surface(self, radius=18)
         self.setFixedWidth(self._OW)
@@ -1942,6 +1943,7 @@ class PluginManagerOverlay(QWidget):
         lay.addWidget(hdr)
 
         self._plugins = [dict(p) for p in (plugins or [])]
+        self._actions = [dict(a) for a in (actions or [])]
         intro = QLabel(
             "This list contains add-on Python skills in the /plugins folder. "
             "Built-in MINDER actions are separate and are not switched off here. "
@@ -1954,6 +1956,40 @@ class PluginManagerOverlay(QWidget):
         intro.setFont(QFont("Segoe UI", 8))
         intro.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         lay.addWidget(intro)
+
+        built_in = [a for a in self._actions if a.get("valid", True)]
+        invalid_actions = len(self._actions) - len(built_in)
+        action_hdr = QLabel(
+            f"BUILT-IN ACTIONS  ·  {len(built_in)} READY"
+            + (f"  ·  {invalid_actions} UNAVAILABLE" if invalid_actions else "")
+        )
+        action_hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        action_hdr.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+        lay.addWidget(action_hdr)
+
+        action_names = [str(a.get("name") or "") for a in built_in]
+        visible_names = action_names[:14]
+        if len(action_names) > len(visible_names):
+            visible_names.append(f"+{len(action_names) - len(visible_names)} more")
+        action_list = QLabel("  ·  ".join(n for n in visible_names if n))
+        action_list.setWordWrap(True)
+        action_list.setFont(QFont("Courier New", 7))
+        action_list.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        action_list.setTextFormat(Qt.TextFormat.PlainText)
+        action_list.setToolTip("\\n".join(
+            f"{a.get('name', 'unnamed')}: {a.get('description', '')}"
+            for a in built_in
+        ))
+        lay.addWidget(action_list)
+
+        action_note = QLabel(
+            "Built-in actions are not toggled here. The selected model must "
+            "support tool calling to execute them."
+        )
+        action_note.setWordWrap(True)
+        action_note.setFont(QFont("Segoe UI", 7))
+        action_note.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addWidget(action_note)
 
         self._summary = QLabel()
         self._summary.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
@@ -4938,6 +4974,7 @@ class MainWindow(QMainWindow):
         self.on_skills_change = None        # callable: () -> None — refresh declared skills
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
+        self.get_actions       = None   # callable: () -> list[dict], built-in abilities for the skills panel
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
         self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
         self.on_wake_manual    = None   # callable: () -> None — manual sleep/wake
@@ -7594,8 +7631,9 @@ class MainWindow(QMainWindow):
 
     def _open_plugin_manager(self):
         plugins = self.get_plugins() if self.get_plugins else []
+        actions = self.get_actions() if self.get_actions else []
         cw = self.centralWidget()
-        ov = PluginManagerOverlay(plugins, parent=cw)
+        ov = PluginManagerOverlay(plugins, actions=actions, parent=cw)
         ov.changed.connect(self._on_skills_changed)
         ov.adjustSize()
         ov.setGeometry(
@@ -7998,6 +8036,14 @@ class JarvisUI:
     @get_plugins.setter
     def get_plugins(self, cb):
         self._win.get_plugins = cb
+
+    @property
+    def get_actions(self):
+        return self._win.get_actions
+
+    @get_actions.setter
+    def get_actions(self, cb):
+        self._win.get_actions = cb
 
     @property
     def get_plugin_settings(self):
