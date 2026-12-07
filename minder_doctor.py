@@ -77,15 +77,23 @@ def _provider_report() -> None:
             if slot == "stt" and base_id == "whisper":
                 try:
                     from providers import registry
-                    recognizer = registry.build(provider_id, settings)
-                    probe = getattr(recognizer, "probe", None)
-                    if callable(probe):
-                        ready, reason = probe()
+                    missing = registry.missing_fields(provider_id, settings)
+                    if missing:
                         _line(
-                            "OK" if ready else "WARN",
+                            "WARN",
                             "HEARING readiness",
-                            str(reason or "speech recognition not ready"),
+                            "missing required settings: " + ", ".join(missing),
                         )
+                    else:
+                        recognizer = registry.build(provider_id, settings)
+                        probe = getattr(recognizer, "probe", None)
+                        if callable(probe):
+                            ready, reason = probe()
+                            _line(
+                                "OK" if ready else "WARN",
+                                "HEARING readiness",
+                                str(reason or "speech recognition not ready"),
+                            )
                 except Exception as probe_error:
                     _line(
                         "WARN",
