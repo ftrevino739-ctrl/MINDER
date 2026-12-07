@@ -28,10 +28,20 @@ class OpenRouterFreeModelTests(unittest.TestCase):
              "supported_parameters": ["tools"], "context_length": 100000},
             {"id": "vendor/free-small:free", "supported_parameters": [],
              "context_length": 8000},
-            {"id": "vendor/free-tools:free", "supported_parameters": ["tools"],
+            {"id": "vendor/free-tools:free",
+             "supported_parameters": ["tools", "tool_choice"],
              "context_length": 32000},
         ]
         self.assertEqual(_choose_openrouter_free_model(rows), "vendor/free-tools:free")
+
+    def test_auto_refuses_free_model_without_full_tool_contract(self):
+        with self.assertRaisesRegex(RuntimeError, "native tool calling"):
+            _choose_openrouter_free_model([
+                {
+                    "id": "vendor/chat-only:free",
+                    "supported_parameters": ["tools"],
+                },
+            ])
 
     def test_auto_never_chooses_paid_when_no_free_model_exists(self):
         with self.assertRaisesRegex(RuntimeError, "no confirmed free models"):
