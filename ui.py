@@ -3857,10 +3857,27 @@ class ProvidersOverlay(_HudOverlay):
         if notices:
             self._footer.setText("  ".join(notices))
         else:
+            # Identify the actual service behind each part of the conversation.
+            # "READY" alone is not enough to diagnose a setup that hears but
+            # does not understand or speak.
+            active = []
+            for slot, _number, name, _purpose in self._SLOTS:
+                provider_id = str(self._pipe.get(slot) or "").strip()
+                label = provider_id
+                if provider_id:
+                    try:
+                        declaration = self._registry.get_declaration(provider_id)
+                        label = str(
+                            declaration.get("label")
+                            or declaration.get("name")
+                            or provider_id
+                        )
+                    except Exception:
+                        pass
+                active.append(f"{name} · {label}")
             self._footer.setText(
-                "READY  ·  HEARING transcribes your voice  ·  THINKING chooses "
-                "answers and tools  ·  SPEAKING reads replies aloud. "
-                "SAVE & APPLY reconnects and keeps the conversation."
+                "READY  ·  " + "  |  ".join(active)
+                + ". SAVE & APPLY reconnects and keeps the conversation."
             )
 
     # ── actions ──────────────────────────────────────────────────────────────
