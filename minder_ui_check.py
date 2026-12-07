@@ -66,12 +66,23 @@ def main() -> int:
             raise RuntimeError("Microphone control stayed enabled without HEARING")
         if window._mute_btn.text().strip() != "HEARING UNAVAILABLE":
             raise RuntimeError("Microphone control falsely claimed an active microphone")
+        if window._ptt_btn.isEnabled():
+            raise RuntimeError("Push-to-talk stayed enabled without HEARING")
+        if window._wake_btn.isEnabled():
+            raise RuntimeError("Wake word stayed enabled without HEARING")
         if window.hud.state != "HEARING OFF":
             raise RuntimeError("HUD falsely showed LISTENING without speech recognition")
         ui.set_audio_input_available(True)
         app.processEvents()
-        if not window._mute_btn.isEnabled() or window.hud.state != "LISTENING":
-            raise RuntimeError("HUD did not restore the microphone state when HEARING returned")
+        if (
+            not window._mute_btn.isEnabled()
+            or not window._ptt_btn.isEnabled()
+            or not window._wake_btn.isEnabled()
+            or window.hud.state != "LISTENING"
+        ):
+            raise RuntimeError(
+                "Voice controls and HUD did not restore when HEARING returned"
+            )
 
         if not window.isVisible():
             raise RuntimeError("MINDER main window did not become visible")
