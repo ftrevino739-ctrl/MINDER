@@ -614,6 +614,8 @@ class JarvisLive:
         # Provider instances validated before the prompt is built. Optional
         # speech components may fail independently without disabling text chat.
         self._resolved_pipeline_parts = None
+        self._confirmation_result_lock = threading.Lock()
+        self._pending_confirmation_results: list[str] = []
         # Set only when a local pipeline is running, so push-to-talk can tell it
         # the turn is over. Live decides that on the server; nothing does here.
         self._engine               = None
@@ -1060,20 +1062,50 @@ class JarvisLive:
             "or call its tool again."
         )
 
+        def remember() -> None:
+            with self._confirmation_result_lock:
+                if message not in self._pending_confirmation_results:
+                    # A handful of pending approvals is enough to survive a
+                    # reconnect without allowing an unbounded event backlog.
+                    if len(self._pending_confirmation_results) >= 20:
+                        self._pending_confirmation_results.pop(0)
+                    self._pending_confirmation_results.append(message)
+
         def report(error: str) -> None:
-            self.ui.write_log(f"ERR: {error}")
+            remember()
+            self.ui.write_log(
+                f"ERR: {error} The confirmation result is queued for the next session."
+            )
 
         accepted = submit_text(
             self._loop, self.session, message, on_error=report
         )
         if accepted and not self.ui.muted:
             self.ui.set_state("THINKING")
-        if not accepted:
-            self.ui.write_log(
-                f"SYS: Confirmation result for '{title}' could not be returned "
-                "to the assistant because the conversation is disconnected."
-            )
         return accepted
+
+    def _flush_pending_confirmation_results(self) -> None:
+        """Deliver decisions completed while the conversation was reconnecting."""
+        from core.session_io import submit_text
+
+        with self._confirmation_result_lock:
+            pending = list(self._pending_confirmation_results)
+            self._pending_confirmation_results.clear()
+
+        for message in pending:
+            def requeue(error: str, item=message) -> None:
+                with self._confirmation_result_lock:
+                    if item not in self._pending_confirmation_results:
+                        self._pending_confirmation_results.append(item)
+                self.ui.write_log(
+                    f"ERR: {error} Confirmation result kept for the next reconnect."
+                )
+
+            if not submit_text(
+                self._loop, self.session, message, on_error=requeue
+            ):
+                # submit_text has already reported and re-queued the event.
+                break
 
     def _tail_active(self) -> bool:
         """True while the speakers may still be finishing our last sentence."""
@@ -2762,6 +2794,11 @@ class JarvisLive:
                     self._vision_last_time     = 0.0
                     with self._tool_dispatch_lock:
                         self._interrupted = False
+
+                    # A confirmation worker may finish while the connection is
+                    # being rebuilt. Do not strand that real-world outcome in
+                    # the log; deliver it into the restored conversation.
+                    self._flush_pending_confirmation_results()
 
                     print("[MINDER] Connected.")
                     if _resumed_with:
