@@ -180,6 +180,10 @@ class PipelineEngine:
         self._vad_started = False
         # Per-turn stage timings, printed to the console when the turn ends.
         self._timing: dict = {}
+        # If the selected TTS fails, keep the written answer and show one clear
+        # notice for this user turn. Tool-result follow-ups belong to the same
+        # turn, so the warning must not repeat after every model round-trip.
+        self._tts_failed_this_turn = False
 
     # ── configuration ────────────────────────────────────────────────────────
     def _read_config(self, config) -> None:
@@ -428,6 +432,7 @@ class PipelineEngine:
         # there. The engine matches it — the transcript is emitted where speech
         # is actually recognised, in `flush_microphone`.
         self._history.append({"role": "user", "content": content})
+        self._tts_failed_this_turn = False
         self._done_calls.clear()
         self._rounds = 0
         self._queue_generation()
@@ -735,7 +740,7 @@ class PipelineEngine:
             await self._emit(Msg.turn_end())
 
     async def _speak(self, text: str) -> None:
-        if self._tts is None:
+        if self._tts is None or self._tts_failed_this_turn:
             return
         text = _speakable(text)
         if not text.strip():
@@ -745,6 +750,7 @@ class PipelineEngine:
         t0 = time.monotonic()
         first = None
         total = 0
+        produced_audio = False
         # The language the user was heard speaking, handed to a voice that has
         # one per language. A voice that does not take the argument never sees
         # it — this is the only place that knows both halves.
@@ -755,10 +761,15 @@ class PipelineEngine:
         try:
             async for pcm in self._tts.speak(text, **kwargs):
                 if pcm:
+                    produced_audio = True
                     if first is None:
                         first = time.monotonic() - t0
                     total += len(pcm)
                     await self._emit(Msg.audio(pcm))
+            if not produced_audio:
+                raise RuntimeError(
+                    "the selected speech provider returned no audio for this reply"
+                )
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -766,7 +777,13 @@ class PipelineEngine:
             # in a way that cost real time: with a broken voice the assistant
             # reported "I could not reach the model", which sent the search to
             # the language model — the one part that was working.
+            self._tts_failed_this_turn = True
             self._report("the voice", self._tts, e)
+            await self._emit(Msg.said(
+                "I couldn't speak this reply because the selected voice failed. "
+                "The written reply is still available; check ENGINE & PROVIDERS "
+                "under SPEAKING and run TEST."
+            ))
             return
 
         # Accumulated rather than assigned: a turn that calls a tool speaks
