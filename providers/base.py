@@ -95,6 +95,10 @@ DEFAULT_CAPS: dict[str, Any] = {
     # So a small engine states a budget and schema.budget() fills it core-first.
     "max_tools": None,
 
+    # Does the selected engine have a working speech recognizer? This is
+    # separate from the microphone device being present or unmuted.
+    "audio_in": False,
+
     # Does the engine produce speech itself? An LLM-only provider does not; the
     # pipeline engine is what gives it a voice.
     "audio_out": False,
