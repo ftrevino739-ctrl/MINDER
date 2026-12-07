@@ -366,6 +366,41 @@ def main() -> int:
                 provider_panel._apply_entry = original_apply_entry
                 provider_panel._fetch_models = original_fetch_models
 
+            # Whisper is a multi-backend provider: its hosted API entries can
+            # be listed even when the optional local faster-whisper runtime is
+            # absent. Selecting the local entry must still expose its installer.
+            from PyQt6.QtWidgets import QVBoxLayout, QWidget
+            import importlib.util
+            real_find_spec = importlib.util.find_spec
+
+            def without_local_whisper(name, *args, **kwargs):
+                if name == "faster_whisper":
+                    return None
+                return real_find_spec(name, *args, **kwargs)
+
+            whisper_settings = QWidget()
+            whisper_layout = QVBoxLayout(whisper_settings)
+            with patch(
+                "importlib.util.find_spec",
+                side_effect=without_local_whisper,
+            ):
+                provider_panel._fields_into(
+                    whisper_layout, "stt", "whisper@local"
+                )
+            install_buttons = {
+                button.text()
+                for button in whisper_settings.findChildren(QPushButton)
+            }
+            if "INSTALL faster-whisper" not in install_buttons:
+                raise RuntimeError(
+                    "Whisper Local does not offer faster-whisper installation "
+                    "when its local runtime is absent"
+                )
+            provider_panel._edits.pop("whisper@local", None)
+            provider_panel._hidden.pop("whisper@local", None)
+            provider_panel._status.pop("whisper@local", None)
+            whisper_settings.close()
+
             if "THINKING OFF" not in provider_panel._footer.text():
                 raise RuntimeError(
                     "Provider setup does not explain that an LLM is required"
