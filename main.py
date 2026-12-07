@@ -657,6 +657,7 @@ class JarvisLive:
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
+        self.ui.on_skills_change = self._on_skills_change
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
 
@@ -932,11 +933,12 @@ class JarvisLive:
         self.request_reconnect(keep_context=False, reason="new voice")
 
     def _on_audio_device_change(self):
-        """Microphone or speaker changed. Both streams are opened inside the
-        session TaskGroup, so they can only be re-opened by rebuilding it —
-        but the conversation is kept, which is the whole reason resumption
-        landed before this feature did."""
+        """Microphone or speaker changed. Reopen the streams, keeping context."""
         self.request_reconnect(keep_context=True, reason="audio device")
+
+    def _on_skills_change(self):
+        """A skill's enabled state changed; rebuild tool declarations, keep context."""
+        self.request_reconnect(keep_context=True, reason="skills")
 
     def _ensure_executor(self):
         """Give the loop a working thread pool before every connect.
