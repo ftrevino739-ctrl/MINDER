@@ -787,18 +787,22 @@ class OpenAICompatLLM:
         """Fail closed for manually selected OpenRouter models without verified tools.
 
         Other OpenAI-compatible endpoints do not expose a common capability
-        catalogue, so their declared adapter contract remains unchanged. For
-        OpenRouter, /models provides per-model supported_parameters and is the
-        authoritative source for the native tools/tool_choice pair.
+        catalogue, so their declared adapter contract remains unchanged.
+        OpenRouter publishes supported_parameters; xKiro publishes a per-model
+        capabilities object. Both are checked before MINDER exposes desktop tools.
         """
         host = self.base.partition("://")[2].partition("/")[0].split(":")[0].lower()
-        if host != "openrouter.ai":
+        if host not in ("openrouter.ai", "api.xkiro.com"):
             return None
 
-        # Auto already has a strict resolver: it either returns a confirmed-free
-        # model with native tools or raises. Preserve that failure instead of
-        # silently turning an unavailable Auto choice into chat-only mode.
-        model = self._resolve_model() if self._auto_model else self.model
+        # Auto is an OpenRouter-only mode with a strict resolver: it either
+        # returns a confirmed-free model with native tools or raises. Preserve
+        # that failure instead of silently turning it into chat-only mode.
+        model = (
+            self._resolve_model()
+            if host == "openrouter.ai" and self._auto_model
+            else self.model
+        )
         if not model:
             self.caps["tools"] = False
             return False, "No OpenRouter model is selected."
@@ -823,7 +827,21 @@ class OpenAICompatLLM:
             self.caps["tools"] = False
             return False, f"OpenRouter returned no capability record for '{model}'."
 
-        supported, detail = _openrouter_tool_support(row)
+        if host == "openrouter.ai":
+            supported, detail = _openrouter_tool_support(row)
+        else:
+            capabilities = row.get("capabilities")
+            if not isinstance(capabilities, dict) or "tools" not in capabilities:
+                supported, detail = False, (
+                    "xKiro did not report native tool support for this model."
+                )
+            elif not bool(capabilities.get("tools")):
+                supported, detail = False, (
+                    "xKiro does not advertise native tool calling for this model."
+                )
+            else:
+                supported, detail = True, ""
+
         self.caps["tools"] = supported
         return supported, detail
 
