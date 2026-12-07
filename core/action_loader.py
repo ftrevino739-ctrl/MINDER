@@ -153,6 +153,20 @@ class ActionRegistry:
     def names(self) -> set[str]:
         return set(self._actions.keys())
 
+    def list_for_ui(self) -> list[dict]:
+        """Plain, read-only descriptions of file-backed built-in actions."""
+        return [
+            {
+                "name": rec.name,
+                "description": rec.description,
+                "file": rec.file,
+                "valid": rec.valid,
+                "error": rec.error,
+                "always_available": bool(rec.valid),
+            }
+            for rec in self._all_records
+        ]
+
     # -- called by main.py from _execute_tool --
     def run(self, name: str, parameters: dict, ctx: dict | None = None) -> str:
         rec = self._actions.get(name)
