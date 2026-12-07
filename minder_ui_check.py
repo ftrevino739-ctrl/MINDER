@@ -106,7 +106,6 @@ def main() -> int:
         ui.on_audio_device_change = None
 
         transcript = getattr(window, "_log", None)
-            raise RuntimeError("MINDER HUD or central window content was not constructed")
 
         if transcript is None:
             raise RuntimeError("MINDER transcript widget was not constructed")
