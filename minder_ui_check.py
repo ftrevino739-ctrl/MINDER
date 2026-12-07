@@ -37,6 +37,27 @@ def main() -> int:
         window = ui._win
         app.processEvents()
 
+        # The message composer must not discard a draft if the session callback
+        # is absent or refuses the send. A successful queue clears it exactly once.
+        sent_text = []
+        original_text_callback = window.on_text_command
+        window.on_text_command = None
+        window._input.setText("keep this draft")
+        window._send()
+        if window._input.text() != "keep this draft":
+            raise RuntimeError("Composer cleared text while no session callback existed")
+
+        window.on_text_command = lambda value: sent_text.append(value) or True
+        window._send()
+        if sent_text != ["keep this draft"] or window._input.text():
+            raise RuntimeError("Composer did not deliver and clear a queued text request")
+        window.on_text_command = lambda _value: False
+        window._input.setText("preserve when not queued")
+        window._send()
+        if window._input.text() != "preserve when not queued":
+            raise RuntimeError("Composer cleared text after a rejected send")
+        window.on_text_command = original_text_callback
+
         if not window.isVisible():
             raise RuntimeError("MINDER main window did not become visible")
         if not window.windowTitle().startswith("MINDER"):
@@ -276,6 +297,7 @@ def main() -> int:
         print("[OK] Four main-window frame surfaces: translucent")
         print("[OK] Minimum/default window layouts: non-overlapping")
         print("[OK] Queued state update: delivered")
+        print("[OK] Text composer: keeps drafts unless the session accepts the send")
         print("[OK] Nine glass overlays: constructed with safe fixtures")
         print("[OK] Model & Providers quick picks and OpenRouter Auto: constructed")
         print("RESULT: MINDER DESKTOP UI STARTUP PASSED")
