@@ -91,7 +91,23 @@ def main() -> int:
         if window.hud is None or window.centralWidget() is None:
             raise RuntimeError("MINDER HUD or central window content was not constructed")
 
+        # A skill toggle must rebuild the model's tool declarations, not reopen
+        # the microphone/speaker streams under the misleading "audio device" label.
+        skill_reconnects = []
+        audio_reconnects = []
+        ui.on_skills_change = lambda: skill_reconnects.append("skills")
+        ui.on_audio_device_change = lambda: audio_reconnects.append("audio")
+        window._on_skills_changed()
+        if skill_reconnects != ["skills"] or audio_reconnects:
+            raise RuntimeError(
+                "Skill changes did not use the dedicated session-reconnect callback"
+            )
+        ui.on_skills_change = None
+        ui.on_audio_device_change = None
+
         transcript = getattr(window, "_log", None)
+            raise RuntimeError("MINDER HUD or central window content was not constructed")
+
         if transcript is None:
             raise RuntimeError("MINDER transcript widget was not constructed")
         if transcript.objectName() != "minderGlassTranscript":
