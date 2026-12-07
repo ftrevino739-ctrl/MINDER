@@ -356,7 +356,6 @@ def main() -> int:
                     if b.text() == "System Voice"
                 )
                 whisper_button.click()
-                app.processEvents()
                 if provider_panel._pipe.get("stt") != "whisper@local":
                     raise RuntimeError("Whisper Local quick pick did not select HEARING")
                 system_voice_button.click()
