@@ -40,12 +40,29 @@ class SessionTextDeliveryTests(unittest.IsolatedAsyncioTestCase):
             session,
             "open Calculator",
             on_error=errors.append,
+            user_input=True,
         )
 
         self.assertTrue(accepted)
         await asyncio.wait_for(session.finished.wait(), timeout=1.0)
         self.assertEqual(session.texts, ["open Calculator"])
         self.assertEqual(session.calls, [])
+        self.assertEqual(errors, [])
+
+    async def test_app_generated_text_does_not_use_user_transcript_path(self):
+        session = TextMethodSession()
+        errors = []
+        accepted = submit_text(
+            asyncio.get_running_loop(),
+            session,
+            "A confirmation was completed.",
+            on_error=errors.append,
+        )
+
+        self.assertTrue(accepted)
+        await asyncio.wait_for(session.finished.wait(), timeout=1.0)
+        self.assertEqual(session.texts, [])
+        self.assertEqual(len(session.calls), 1)
         self.assertEqual(errors, [])
 
     async def test_sends_typed_text_through_the_active_session(self):
