@@ -1026,7 +1026,7 @@ class JarvisLive:
         accepted = submit_text(
             self._loop, self.session, message, on_error=report
         )
-        if accepted:
+        if accepted and not self.ui.muted:
             self.ui.set_state("THINKING")
         return accepted
 
