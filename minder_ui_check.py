@@ -200,6 +200,11 @@ def main() -> int:
             raise RuntimeError("Skills panel is missing its user-facing heading")
         if not any("reports its own capabilities" in text for text in texts):
             raise RuntimeError("Skills panel does not show what each skill does")
+        if not any(
+            "1 VALID" in text and "0 ON" in text and "1 OFF" in text
+            for text in texts
+        ):
+            raise RuntimeError("Skills panel does not show accurate activation counts")
         off_button = next(
             (button for button in skills_panel.findChildren(QPushButton)
              if button.text() == "OFF"),
@@ -215,6 +220,15 @@ def main() -> int:
             app.processEvents()
         if off_button.text() != "ON" or not save_plugin.called:
             raise RuntimeError("Skill toggle did not save and update its visible state")
+        updated_counts = [
+            widget.text()
+            for widget in skills_panel.findChildren(QLabel)
+        ]
+        if not any(
+            "1 VALID" in text and "1 ON" in text and "0 OFF" in text
+            for text in updated_counts
+        ):
+            raise RuntimeError("Skills panel did not refresh counts after activation")
         if skill_reconnects != [True]:
             raise RuntimeError("Skill toggle did not request a context-preserving reconnect")
         skills_panel.close()
