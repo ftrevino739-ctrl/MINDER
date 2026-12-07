@@ -223,6 +223,7 @@ class PiperTTS:
         # naming the wrong one is a report that misleads.
         self.last_voice = ""
         self._log = cfg.get("log") or (lambda m: None)
+        self._last_fallback_language = ""
         self._scan: list = []
         self._scan_at = 0.0
 
@@ -277,6 +278,13 @@ class PiperTTS:
         for name in self._scan:
             if language_of(name) == code:
                 return name
+        if self._last_fallback_language != code:
+            self._last_fallback_language = code
+            self._log(
+                f"SYS: no Piper voice for language '{code}' is downloaded; "
+                f"using the selected voice '{self.voice}'. Download a matching "
+                "voice in ENGINE & PROVIDERS → SPEAKING to hear that language naturally."
+            )
         return self.voice
 
     async def warmup(self, log=None) -> None:
