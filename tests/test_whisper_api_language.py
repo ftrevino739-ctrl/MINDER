@@ -44,7 +44,7 @@ class CaptureLanguageTTS:
 
     async def speak(self, text, language=""):
         self.languages.append(language)
-        yield b"\\x00\\x01" * 100
+        yield b"\x00\x01" * 100
 
 
 class HostedWhisperLanguageTests(unittest.TestCase):
