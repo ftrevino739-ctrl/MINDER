@@ -606,10 +606,10 @@ class JarvisLive:
         # Serialises the per-tool dispatch decision against UI-thread interrupts.
         self._tool_dispatch_lock   = threading.Lock()
         # Which engine is holding the conversation, and what it can do.
-        # None means Gemini Live — the default and, unless somebody has gone to
-        # the providers settings and chosen otherwise, always the case. Every
-        # branch below that reads it treats None as "everything is available",
-        # so the Live path is exactly what it was.
+        # None is the sentinel for the explicitly selected Gemini Live path.
+        # The provider pipeline is the default (see get_provider_mode()); once
+        # selected, its measured capabilities replace this sentinel. Branches
+        # that see None therefore describe the Live engine's capabilities.
         self._engine_caps          = None
         # Provider instances validated before the prompt is built. Optional
         # speech components may fail independently without disabling text chat.
