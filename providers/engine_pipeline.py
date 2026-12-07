@@ -123,6 +123,7 @@ class PipelineEngine:
             "max_tools": llm_caps.get("max_tools"),
             "max_tool_chars": llm_caps.get("max_tool_chars"),
             "vision": bool(llm_caps.get("vision")),
+            "audio_in": stt is not None,
             "audio_out": tts is not None,
             # Manual UI/keyboard interruption cancels local generation and
             # playback, but incoming microphone speech is not detected
