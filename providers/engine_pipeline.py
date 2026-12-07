@@ -771,6 +771,10 @@ class PipelineEngine:
             # directed at this waiting task means the queued request itself was
             # interrupted and must not be run.
             if current is not None and current.cancelling():
+                if not self._closed:
+                    self._finish_interrupted_turn()
+                else:
+                    self._turn_idle.set()
                 raise
         if not self._closed:
             await self._generate()
