@@ -6215,7 +6215,11 @@ class MainWindow(QMainWindow):
     def _build_input_row(self) -> QHBoxLayout:
         row = QHBoxLayout(); row.setSpacing(5)
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Type a command or question…")
+        self._input.setObjectName("minderCommandInput")
+        self._input.setPlaceholderText("Ask MINDER in your own words…")
+        self._input.setToolTip(
+            "Describe what you want to know or do. You do not need to know tool names."
+        )
         self._input.setFont(QFont("Courier New", 9))
         self._input.setFixedHeight(30)
         self._input.setStyleSheet(f"""
@@ -6232,6 +6236,7 @@ class MainWindow(QMainWindow):
         send.setFixedSize(30, 30)
         send.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
+        send.setToolTip("Send your request to MINDER")
         send.setStyleSheet(f"""
             QPushButton {{
                 background: {C.PANEL}; color: {C.PRI};
@@ -7517,11 +7522,28 @@ class MainWindow(QMainWindow):
 
     def _send(self):
         txt = self._input.text().strip()
-        if not txt: return
+        if not txt:
+            return
+        callback = self.on_text_command
+        if callback is None:
+            self._log.append_log(
+                "ERR: MINDER is not ready to receive messages. Your text was kept."
+            )
+            return
+        try:
+            # The callback only schedules the turn on asyncio's loop; it must
+            # return promptly. Calling it here lets us retain the draft when no
+            # session exists instead of clearing text that was never delivered.
+            accepted = callback(txt)
+        except Exception as exc:
+            self._log.append_log(
+                f"ERR: Could not send this message ({type(exc).__name__}). Your text was kept."
+            )
+            return
+        if accepted is False:
+            return
         self._input.clear()
         self._log.append_log(f"You: {txt}")
-        if self.on_text_command:
-            threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
     def _apply_state(self, state: str):
         self.hud.state    = state
