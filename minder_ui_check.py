@@ -340,6 +340,33 @@ def main() -> int:
                     + ", ".join(sorted(required_pills - pills))
                 )
 
+            # Verify the HEARING and SPEAKING pills feed the same selected
+            # service state as the full catalogue without touching real config.
+            original_apply_entry = provider_panel._apply_entry
+            original_fetch_models = provider_panel._fetch_models
+            provider_panel._apply_entry = lambda _slot, _service: None
+            provider_panel._fetch_models = lambda _service: None
+            try:
+                whisper_button = next(
+                    b for b in provider_panel.findChildren(QPushButton)
+                    if b.text() == "Whisper Local"
+                )
+                system_voice_button = next(
+                    b for b in provider_panel.findChildren(QPushButton)
+                    if b.text() == "System Voice"
+                )
+                whisper_button.click()
+                app.processEvents()
+                if provider_panel._pipe.get("stt") != "whisper@local":
+                    raise RuntimeError("Whisper Local quick pick did not select HEARING")
+                system_voice_button.click()
+                app.processEvents()
+                if provider_panel._pipe.get("tts") != "system_tts@system":
+                    raise RuntimeError("System Voice quick pick did not select SPEAKING")
+            finally:
+                provider_panel._apply_entry = original_apply_entry
+                provider_panel._fetch_models = original_fetch_models
+
             if "THINKING OFF" not in provider_panel._footer.text():
                 raise RuntimeError(
                     "Provider setup does not explain that an LLM is required"
