@@ -69,6 +69,30 @@ def _provider_report() -> None:
                 detail += " / API key: not detected"
             _line("OK", f"{slot.upper()} provider", detail)
 
+            # Whisper's factory is intentionally lazy: local mode can be
+            # constructed even when faster-whisper is not installed. Report
+            # the real HEARING readiness without loading a model or sending
+            # audio anywhere.
+            base_id = provider_id.split("@", 1)[0]
+            if slot == "stt" and base_id == "whisper":
+                try:
+                    from providers import registry
+                    recognizer = registry.build(provider_id, settings)
+                    probe = getattr(recognizer, "probe", None)
+                    if callable(probe):
+                        ready, reason = probe()
+                        _line(
+                            "OK" if ready else "WARN",
+                            "HEARING readiness",
+                            str(reason or "speech recognition not ready"),
+                        )
+                except Exception as probe_error:
+                    _line(
+                        "WARN",
+                        "HEARING readiness",
+                        f"{type(probe_error).__name__}: {probe_error}",
+                    )
+
         if mode == "gemini":
             _line("INFO", "Gemini Live", "explicitly selected; credential value is never displayed")
     except Exception as exc:
