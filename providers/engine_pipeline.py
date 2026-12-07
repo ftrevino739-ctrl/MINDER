@@ -495,63 +495,62 @@ class PipelineEngine:
         return loop
 
     async def close(self) -> None:
+        """Close the local engine and stop any generation still in flight."""
         self._bind_loop()
         self._closed = True
         if self._gen and not self._gen.done():
-     async def warmup(self) -> None:
+            self._gen.cancel()
+        await self._queue.put(None)
+
+    async def warmup(self) -> None:
         """Prepare recognition and speech before the first conversation turn.
 
-        Providers report a boolean readiness result when they can check one.
-        Older/custom providers may return None; that means the warm-up ran but
-        does not claim a separate probe. Exceptions and explicit False results
-        are surfaced instead of disappearing inside gather(return_exceptions).
+        Each part is warmed independently. A failed recogniser must not prevent
+        the voice from preparing, or vice versa; report which part failed and
+        leave the other capability usable.
         """
         parts = (
             ("stt", "HEARING", self._stt),
             ("tts", "SPEAKING", self._tts),
         )
-        jobs = []
-        for slot, label, part in parts:
-            warm = getattr(part, "warmup", None) if part is not None else None
-            if warm is None:
-                continue
-            try:
-                jobs.append((slot, label, part, warm(self._log)))
-            except Exception as exc:
-                jobs.append((slot, label, part, exc))
 
-        if not jobs:
-            return
+        async def prepare(slot: str, label: str, part):
+            if part is None:
+                return None
+            warm = getattr(part, "warmup", None)
+            if warm is None:
+                return None
+            try:
+                return await warm(self._log)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                return exc
 
         results = await asyncio.gather(
-            *(job[3] if not isinstance(job[3], BaseException)
-              else _raise_warmup_error(job[3])
-              for job in jobs),
+            *(prepare(slot, label, part) for slot, label, part in parts),
             return_exceptions=True,
         )
-        for (slot, label, part, _awaitable), result in zip(jobs, results):
+        for (slot, label, part), result in zip(parts, results):
+            if part is None or getattr(part, "warmup", None) is None:
+                continue
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException):
                 self._report(f"{label} warm-up", part, result)
-                self._log(
-                    f"ERR: {label} did not finish preparing. "
-                    + (
-                        "Typed requests still work; check HEARING and run TEST."
-                        if slot == "stt"
-                        else "Written replies remain available; check SPEAKING and run TEST."
-                    )
+                detail = (
+                    "Typed requests still work; check HEARING and run TEST."
+                    if slot == "stt"
+                    else "Written replies remain available; check SPEAKING and run TEST."
                 )
+                self._log(f"ERR: {label} did not finish preparing. {detail}")
             elif result is False:
-                self._log(
-                    f"ERR: {label} is not ready. "
-                    + (
-                        "Typed requests still work; check HEARING and run TEST."
-                        if slot == "stt"
-                        else "Written replies remain available; check SPEAKING and run TEST."
-                    )
-                )bs:
-            await asyncio.gather(*jobs, return_exceptions=True)
+                detail = (
+                    "Typed requests still work; check HEARING and run TEST."
+                    if slot == "stt"
+                    else "Written replies remain available; check SPEAKING and run TEST."
+                )
+                self._log(f"ERR: {label} is not ready. {detail}")
 
     # ── interruption ─────────────────────────────────────────────────────────
     def interrupt(self) -> None:
