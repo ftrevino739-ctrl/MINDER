@@ -167,6 +167,47 @@ class DirectProviderCatalogTests(unittest.TestCase):
         self.assertEqual(llm._resolved_auto_model, "vendor/free-tools:free")
         self.assertTrue(llm.caps["tools"])
 
+    def test_xkiro_model_capability_controls_runtime_tools(self):
+        llm = OpenAICompatLLM({
+            "base_url": PRESETS["xKiro"],
+            "api_key": "test-key",
+            "model": "xkiro/tool-model",
+        })
+        llm._model_rows = lambda timeout=8.0: [{
+            "id": "xkiro/tool-model",
+            "capabilities": {"tools": True},
+        }]
+        ready, detail = llm.ensure_tools_known()
+        self.assertTrue(ready)
+        self.assertEqual(detail, "")
+        self.assertTrue(llm.caps["tools"])
+
+        llm = OpenAICompatLLM({
+            "base_url": PRESETS["xKiro"],
+            "api_key": "test-key",
+            "model": "xkiro/chat-model",
+        })
+        llm._model_rows = lambda timeout=8.0: [{
+            "id": "xkiro/chat-model",
+            "capabilities": {"tools": False},
+        }]
+        ready, detail = llm.ensure_tools_known()
+        self.assertFalse(ready)
+        self.assertIn("does not advertise", detail)
+        self.assertFalse(llm.caps["tools"])
+
+    def test_xkiro_unknown_model_capability_fails_closed(self):
+        llm = OpenAICompatLLM({
+            "base_url": PRESETS["xKiro"],
+            "api_key": "test-key",
+            "model": "xkiro/unknown",
+        })
+        llm._model_rows = lambda timeout=8.0: [{"id": "xkiro/unknown"}]
+        ready, detail = llm.ensure_tools_known()
+        self.assertFalse(ready)
+        self.assertIn("did not report", detail)
+        self.assertFalse(llm.caps["tools"])
+
     def test_zero_price_and_free_suffix_detection(self):
         self.assertTrue(_is_free_model({"id": "x/y:free"}))
         self.assertTrue(_is_free_model({
