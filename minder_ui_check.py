@@ -211,8 +211,15 @@ def main() -> int:
                 "llm": "test-llm", "stt": "test-stt", "tts": "test-tts"
             }
             provider_panel._update_footer()
-            if "READY" not in provider_panel._footer.text():
-                raise RuntimeError("Provider setup does not show its ready state")
+            ready_footer = provider_panel._footer.text()
+            if not all(token in ready_footer for token in (
+                "READY", "HEARING · test-stt", "THINKING · test-llm",
+                "SPEAKING · test-tts",
+            )):
+                raise RuntimeError(
+                    "Provider setup does not identify the active HEARING, "
+                    "THINKING and SPEAKING services"
+                )
 
             unexpected = {"GitHub Copilot", "Codex"} & pills
             if unexpected:
