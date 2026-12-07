@@ -779,11 +779,15 @@ class PipelineEngine:
             # the language model — the one part that was working.
             self._tts_failed_this_turn = True
             self._report("the voice", self._tts, e)
-            await self._emit(Msg.said(
-                "I couldn't speak this reply because the selected voice failed. "
-                "The written reply is still available; check ENGINE & PROVIDERS "
-                "under SPEAKING and run TEST."
-            ))
+            # Keep the assistant's actual answer intact. A diagnostic sentence
+            # in Msg.said used to be concatenated onto that answer, producing
+            # output such as "Hello.I couldn't speak this reply..." and making
+            # the model appear confused. The provider error and repair hint
+            # belong in the status log, not in the conversation transcript.
+            self._log(
+                "SYS: SPEAKING failed; the written reply is still available. "
+                "Check ENGINE & PROVIDERS under SPEAKING and run TEST."
+            )
             return
 
         # Accumulated rather than assigned: a turn that calls a tool speaks
