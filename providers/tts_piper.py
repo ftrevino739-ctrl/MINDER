@@ -494,12 +494,18 @@ def available() -> bool:
 
 
 def choices_for(field_key: str) -> tuple:
-    """The voice list for the panel. Downloaded ones first so the useful
-    entries are at the top rather than buried in a hundred and fifty."""
+    """Return cached choices only; never perform network I/O on the Qt thread.
+
+    The panel calls this while constructing a widget. prefetch() obtains the
+    public voice catalogue in a worker and emits the redraw signal when it
+    arrives. Until then, the selector shows voices already on disk and the
+    saved choice; a later rebuild adds the full catalogue.
+    """
     if field_key != "voice":
         return ()
     here = installed()
-    cat = catalog()
+    with _catalog_lock:
+        cat = dict(_catalog or {})
     if not cat:
         return tuple(here)
     rest = [v for v in sorted(cat) if v not in here]
