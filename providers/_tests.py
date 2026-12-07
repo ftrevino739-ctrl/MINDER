@@ -578,6 +578,52 @@ async def test_taskgroup_and_tool_loop():
           tts.said == ["One moment.", "Chrome is open."], str(tts.said))
 
 
+async def test_local_skill_updates_preserve_conversation():
+    """Refreshing tool declarations must not recreate a local conversation."""
+    from types import SimpleNamespace
+    from providers.engine_pipeline import PipelineEngine
+
+    section("[3a] Skill updates preserve the local conversation")
+    engine = PipelineEngine(FakeLLM([]), config=Cfg())
+    engine._history.extend([
+        {"role": "user", "content": "Please remember the project context."},
+        {"role": "assistant", "content": "I have the context."},
+    ])
+    original_history = list(engine._history)
+
+    new_cfg = SimpleNamespace(
+        system_instruction="Updated MINDER instructions.",
+        tools=[{"function_declarations": [
+            {
+                "name": "open_app",
+                "description": "Opens an application.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {"app_name": {"type": "STRING"}},
+                    "required": ["app_name"],
+                },
+            },
+            {
+                "name": "new_skill",
+                "description": "A newly enabled skill.",
+                "parameters": {"type": "OBJECT", "properties": {}},
+            },
+        ]}],
+    )
+    engine.update_config(new_cfg)
+
+    check("the local conversation history survives a skill refresh",
+          engine._history == original_history, repr(engine._history))
+    check("new skill becomes available to the next request",
+          "new_skill" in engine.tool_names(), repr(engine.tool_names()))
+    check("disabled skills are removed from the next tool schema",
+          "web_search" not in engine.tool_names(), repr(engine.tool_names()))
+    check("system instructions are refreshed with the tool list",
+          engine._system == "Updated MINDER instructions.", engine._system)
+
+    await engine.close()
+
+
 async def test_full_stack_over_http():
     """The engine through the real HTTP client to a real socket."""
     from providers.engine_pipeline import PipelineEngine
@@ -1793,6 +1839,7 @@ async def main() -> int:
     await test_microphone_turn_buffers_are_bounded()
     await test_spanish_ptt_turn_preserves_transcript_and_speech()
     await test_taskgroup_and_tool_loop()
+    await test_local_skill_updates_preserve_conversation()
     await test_full_stack_over_http()
     test_vision_is_asked_not_guessed()
     test_schema()
