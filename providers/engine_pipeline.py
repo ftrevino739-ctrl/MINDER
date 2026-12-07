@@ -514,16 +514,16 @@ class PipelineEngine:
                 raise RuntimeError("conversation session closed before the queued turn could start")
             self._turn_idle.clear()
             self._active_turn_start = len(self._history)
-        self._history.append({"role": "user", "content": content})
-        if heard_text:
-            # Only actual microphone or typed input is surfaced as "You:".
-            # System alerts, screenshots and proactive messages remain internal.
-            await self._emit(Msg.heard(str(heard_text)))
+            self._history.append({"role": "user", "content": content})
+            if heard_text:
+                # Only actual microphone or typed input is surfaced as "You:".
+                # System alerts, screenshots and proactive messages remain internal.
+                await self._emit(Msg.heard(str(heard_text)))
 
-        self._tts_failed_this_turn = False
-        self._done_calls.clear()
-        self._rounds = 0
-        self._queue_generation()
+            self._tts_failed_this_turn = False
+            self._done_calls.clear()
+            self._rounds = 0
+            self._queue_generation()
 
     async def send_text(self, text: str) -> None:
         """Submit typed text through the same ordered transcript path as speech."""
