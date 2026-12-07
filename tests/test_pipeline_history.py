@@ -1,4 +1,5 @@
 """Regression tests for bounded conversation history in the local pipeline."""
+import asyncio
 import unittest
 
 from providers.engine_pipeline import PipelineEngine
@@ -45,6 +46,27 @@ class PipelineHistoryTests(unittest.TestCase):
         )
         self.assertIn("Pregunta 19", engine._history[-2]["content"])
         self.assertEqual(engine._history[-1]["role"], "assistant")
+
+    def test_restore_history_discards_ambiguous_overlapping_requests(self):
+        engine = PipelineEngine(HistoryLLM())
+        count = engine.restore_history([
+            {"role": "user", "content": "Older request."},
+            {"role": "user", "content": "A second request arrived too early."},
+            {"role": "assistant", "content": "This answer cannot be attributed safely."},
+            {"role": "assistant", "content": "Orphaned assistant output."},
+            {"role": "user", "content": "A later clean request."},
+            {"role": "assistant", "content": "A later clean answer."},
+            {"role": "user", "content": "This last request is still pending."},
+        ])
+
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            engine._history,
+            [
+                {"role": "user", "content": "A later clean request."},
+                {"role": "assistant", "content": "A later clean answer."},
+            ],
+        )
 
     def test_restore_history_requires_a_fresh_engine(self):
         engine = PipelineEngine(HistoryLLM())
@@ -143,6 +165,81 @@ class PipelineHistoryTests(unittest.TestCase):
         self.assertEqual([m.get("tool_call_id") for m in messages[1:3]],
                          ["call-a", "call-b"])
         self.assertEqual(messages[-1]["content"], "Both complete.")
+
+
+class SerialQueueLLM:
+    caps = {"tools": False, "vision": False, "tool_format": None}
+
+    def __init__(self):
+        self.calls = []
+        self.first_started = asyncio.Event()
+        self.release_first = asyncio.Event()
+        self.second_started = asyncio.Event()
+
+    async def chat(self, messages, tools):
+        index = len(self.calls)
+        self.calls.append([dict(item) for item in messages])
+        if index == 0:
+            self.first_started.set()
+            await self.release_first.wait()
+        elif index == 1:
+            self.second_started.set()
+        yield {"text": f"Reply {index + 1}."}
+
+
+class PipelineQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_second_request_waits_until_first_answer_is_complete(self):
+        llm = SerialQueueLLM()
+        engine = PipelineEngine(llm)
+        try:
+            await engine.send_text("First request")
+            await asyncio.wait_for(llm.first_started.wait(), timeout=1.0)
+
+            second = asyncio.create_task(engine.send_text("Second request"))
+            await asyncio.sleep(0.02)
+            self.assertFalse(second.done())
+            self.assertEqual(
+                [item["role"] for item in engine._history],
+                ["user"],
+            )
+
+            llm.release_first.set()
+            await asyncio.wait_for(second, timeout=1.0)
+            await asyncio.wait_for(llm.second_started.wait(), timeout=1.0)
+            await asyncio.wait_for(engine._turn_idle.wait(), timeout=1.0)
+
+            self.assertEqual(
+                llm.calls[1],
+                [
+                    {"role": "user", "content": "First request"},
+                    {"role": "assistant", "content": "Reply 1."},
+                    {"role": "user", "content": "Second request"},
+                ],
+            )
+
+            events = []
+            while not engine._queue.empty():
+                events.append(engine._queue.get_nowait())
+            transcripts = [
+                event.server_content.input_transcription.text
+                for event in events
+                if event.server_content and event.server_content.input_transcription
+            ]
+            self.assertEqual(transcripts, ["First request", "Second request"])
+        finally:
+            await engine.close()
+
+    async def test_closing_engine_reports_a_waiting_turn_as_unsent(self):
+        llm = SerialQueueLLM()
+        engine = PipelineEngine(llm)
+        await engine.send_text("Active request")
+        await asyncio.wait_for(llm.first_started.wait(), timeout=1.0)
+        queued = asyncio.create_task(engine.send_text("Queued request"))
+        await asyncio.sleep(0.02)
+
+        await engine.close()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            await asyncio.wait_for(queued, timeout=1.0)
 
 
 if __name__ == "__main__":
