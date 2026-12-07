@@ -301,7 +301,8 @@ class PiperTTS:
         if log:
             self._log = log
         if not self.voice:
-            return
+            self._log("ERR: no Piper voice is selected; choose a voice under SPEAKING.")
+            return False
         try:
             t0 = time.monotonic()
             await asyncio.to_thread(download, self.voice, self._log)
@@ -312,8 +313,11 @@ class PiperTTS:
             await asyncio.to_thread(self._synth, model, "ok")
             self._log(f"SYS: voice ready in {time.monotonic() - t0:.1f}s "
                       f"({self.voice}, {rate} Hz)")
+            return True
         except Exception as e:
-            self._log(f"SYS: voice not ready - {type(e).__name__}: {str(e)[:100]}")
+            self._log(f"ERR: voice not ready - {type(e).__name__}: {str(e)[:160]}")
+            return False
+
 
     # -- the contract -------------------------------------------------------
     async def speak(self, text: str, voice: str = "",
