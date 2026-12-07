@@ -996,12 +996,20 @@ async def test_pipeline_warmup_reports_component_failures():
         log=messages.append,
     )
     await engine.warmup()
-    check("HEARING warm-up failure names the microphone path",
-          any("HEARING did not finish preparing" in m for m in messages),
-          repr(messages))
-    check("SPEAKING false readiness names the voice path",
-          any("SPEAKING warm-up reported" in m for m in messages),
-          repr(messages))
+    check(
+        "HEARING warm-up failure disables microphone capture and keeps typed chat",
+        not engine.caps["audio_in"]
+        and any("HEARING is not ready" in m and "microphone capture is disabled" in m
+                for m in messages),
+        repr(messages),
+    )
+    check(
+        "SPEAKING false readiness leaves written replies available",
+        not engine.caps["audio_out"]
+        and any("SPEAKING is not ready" in m and "written replies remain available" in m
+                for m in messages),
+        repr(messages),
+    )
     await engine.close()
 
 
