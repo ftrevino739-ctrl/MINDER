@@ -683,6 +683,8 @@ class JarvisLive:
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
+        self._conversation_history: list[dict[str, str]] = []
+        self._conversation_history_lock = threading.Lock()
         self._summary_lock: asyncio.Lock | None = None  # serialise reconnect and shutdown saves
 
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
@@ -1059,6 +1061,41 @@ class JarvisLive:
         return (url, key, f"{url}/auto-login?key={key}", manual,
                 getattr(self._dashboard, "_bind_error", "") or "")
 
+    def _remember_conversation_message(self, role: str, content: str) -> None:
+        """Keep recent plain-text turns in RAM for provider-pipeline reconnects.
+
+        The durable session summary has a separate lifecycle and can be
+        consumed after saving. This bounded working context survives those
+        saves, never writes raw conversation text to disk, and excludes tool
+        payloads and image data.
+        """
+        role = str(role or "").strip().lower()
+        content = str(content or "").strip()
+        if role not in {"user", "assistant"} or not content:
+            return
+
+        with self._conversation_history_lock:
+            if self._conversation_history:
+                last = self._conversation_history[-1]
+                if last.get("role") == role and last.get("content") == content:
+                    return
+            self._conversation_history.append({"role": role, "content": content})
+            if len(self._conversation_history) > 48:
+                del self._conversation_history[:-48]
+
+            label = "User" if role == "user" else self._asst_name
+            self._session_log.append(f"{label}: {content}")
+
+    def _pipeline_history_snapshot(self) -> list[dict[str, str]]:
+        """Return completed text exchanges only; never replay a pending request."""
+        with self._conversation_history_lock:
+            history = [dict(item) for item in self._conversation_history]
+        while history and history[-1].get("role") != "assistant":
+            history.pop()
+        while history and history[0].get("role") != "user":
+            history.pop(0)
+        return history[-16:]
+
     def _on_text_command(self, text: str) -> bool:
         """Submit a typed message through the same session contract as voice.
 
@@ -1087,6 +1124,10 @@ class JarvisLive:
         accepted = submit_text(
             self._loop, self.session, message, on_error=report
         )
+        if accepted:
+            # Typed turns are not returned as input_transcription by either
+            # session engine, so record them at the same acceptance boundary.
+            self._remember_conversation_message("user", message)
         if accepted and not self.ui.muted:
             self.ui.set_state("THINKING")
         return accepted
@@ -2014,7 +2055,7 @@ class JarvisLive:
                             if full_in:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
-                                self._session_log.append(f"User: {full_in}")
+                                self._remember_conversation_message("user", full_in)
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "user",
@@ -2033,7 +2074,7 @@ class JarvisLive:
                             if full_out:
                                 self._last_out_logged = full_out
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
-                                self._session_log.append(f"{self._asst_name}: {full_out}")
+                                self._remember_conversation_message("assistant", full_out)
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "jarvis",
@@ -2868,6 +2909,11 @@ class JarvisLive:
 
         engine = PipelineEngine(part("llm"), part("stt"), part("tts"),
                                 config=config, log=self.ui.write_log)
+        restored = engine.restore_history(self._pipeline_history_snapshot())
+        if restored:
+            self.ui.write_log(
+                f"SYS: Restored {restored} recent conversation messages after reconnect."
+            )
         # Without push-to-talk nothing else knows when a sentence ended, so the
         # engine finds it in the audio. With push-to-talk the key release is the
         # signal and the detector stays out of the way.
