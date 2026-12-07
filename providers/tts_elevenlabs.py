@@ -270,7 +270,7 @@ PROVIDER = {
     "requires": ("httpx",),
     "catalog": (
         {"id": "elevenlabs", "label": "ElevenLabs",
-         "note": "cloud · one voice speaks every language", "local": False,
+         "note": "cloud · API key · usage follows your ElevenLabs plan", "local": False,
          "values": {}},
     ),
     "needs": (
