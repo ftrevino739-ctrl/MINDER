@@ -20,6 +20,10 @@ WHY IT COSTS NOTHING WHEN IT IS NOT USED
 
     That is why the folder CAN be deleted and also why deleting it is pointless.
 
+    The provider pipeline is the default conversation engine; Gemini Live is
+    selected explicitly in ENGINE & PROVIDERS. The providers package is loaded
+    only when that pipeline is selected.
+
     Inside a provider file the same discipline applies one level down: heavy
     imports (`faster_whisper`, `httpx`, a TTS engine) live inside `factory()`
     and NOT at module scope. Whether a dependency is installed is answered by
