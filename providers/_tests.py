@@ -802,7 +802,11 @@ async def test_failures_name_the_part():
           any("the voice failed" in l for l in logs), str(logs))
     check("the voice's address is named",
           any("elevenlabs" in l for l in logs), str(logs))
-    check("a broken voice does not stop the answer", said == "Hello.", repr(said))
+    check("a broken voice gives a clear repair hint in the status log",
+          any("written reply is still available" in l.lower()
+              and "speaking" in l.lower() for l in logs), str(logs))
+    check("voice diagnostics do not contaminate the assistant answer",
+          said == "Hello.", repr(said))
 
     logs2: list[str] = []
     from providers.llm_openai import OpenAICompatLLM
