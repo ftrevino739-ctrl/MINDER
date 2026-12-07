@@ -260,21 +260,38 @@ def _is_free_model(row: dict) -> bool:
 
 
 def _choose_openrouter_free_model(rows: list[dict]) -> str:
+    """Choose only a confirmed-free model that supports this app's tool payload.
+
+    MINDER is an operator, not just a chat window. Falling back to a free model
+    without native tools makes ordinary conversation appear healthy while every
+    desktop action silently becomes impossible. Refuse that downgrade instead.
+    """
     free = [row for row in rows if _is_free_model(row)]
     if not free:
-        raise RuntimeError("OpenRouter returned no confirmed free models. Choose a model manually.")
+        raise RuntimeError(
+            "OpenRouter returned no confirmed free models. Choose a model manually."
+        )
 
-    def rank(row: dict) -> tuple[int, int, str]:
-        params = set(row.get("supported_parameters") or ())
-        tool_support = int(bool({"tools", "tool_choice"} & params))
+    required = {"tools", "tool_choice"}
+    capable = [
+        row for row in free
+        if required.issubset(set(row.get("supported_parameters") or ()))
+    ]
+    if not capable:
+        raise RuntimeError(
+            "OpenRouter has free models, but none advertise native tool calling "
+            "(tools and tool_choice). Choose a model marked TOOLS or another "
+            "provider; this model could only chat, not operate MINDER."
+        )
+
+    def rank(row: dict) -> tuple[int, str]:
         try:
             context = int(row.get("context_length") or 0)
         except (TypeError, ValueError):
             context = 0
-        return tool_support, context, str(row.get("id") or "").casefold()
+        return context, str(row.get("id") or "").casefold()
 
-    capable = [row for row in free if {"tools", "tool_choice"} & set(row.get("supported_parameters") or ())]
-    return str(max(capable or free, key=rank).get("id") or "")
+    return str(max(capable, key=rank).get("id") or "")
 
 
 def _normalise(url: str) -> str:
@@ -709,11 +726,22 @@ class OpenAICompatLLM:
         host = self.base.partition("://")[2].partition("/")[0].lower()
         is_xkiro = host == "api.xkiro.com"
         is_openrouter = host == "openrouter.ai"
-        options = [("auto", "Auto — best available FREE model")] if is_openrouter else []
+        options = [("auto", "Auto — best available FREE model with TOOLS")] if is_openrouter else []
         for row in rows:
             model_id = str(row["id"])
             if is_openrouter:
-                label = model_id + (" · FREE" if _is_free_model(row) else "")
+                tier = "FREE" if _is_free_model(row) else "PAID / ACCESS REQUIRED"
+                supported = row.get("supported_parameters")
+                if isinstance(supported, (list, tuple, set)):
+                    params = set(supported)
+                    capability = (
+                        "TOOLS"
+                        if {"tools", "tool_choice"}.issubset(params)
+                        else "NO TOOLS"
+                    )
+                else:
+                    capability = "TOOL SUPPORT UNKNOWN"
+                label = f"{model_id} · {tier} · {capability}"
             elif is_xkiro:
                 display = str(row.get("display_name") or model_id)
                 tier = str(row.get("access_tier") or "unknown").strip().upper()
