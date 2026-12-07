@@ -14,9 +14,9 @@ WHY THIS FOLDER EXISTS
 
 WHY IT COSTS NOTHING WHEN IT IS NOT USED
     Nothing in the app imports `providers` unless the configuration says a
-    provider is selected. When the mode is "gemini" — the default, and what
-    every existing install has — this package is never executed at all. No
-    import, no discovery, no thread, no measurable startup cost.
+    provider is selected. When Gemini Live is explicitly selected, this package
+    is not executed at all: no import, no discovery, no thread, no measurable
+    startup cost.
 
     That is why the folder CAN be deleted and also why deleting it is pointless.
 
