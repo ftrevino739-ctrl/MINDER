@@ -19,7 +19,7 @@ def main() -> int:
     sys.path.insert(0, str(root))
 
     from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QApplication, QPushButton
+    from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
     from ui import (
         AudioDeviceOverlay, ClipboardPanel, ConfirmBanner, CustomizeOverlay,
         JarvisUI, MemoryOverlay, PluginManagerOverlay, PluginSettingsOverlay,
@@ -175,6 +175,13 @@ def main() -> int:
             patch.object(config_manager, "get_sidecar_first", return_value=False),
         ):
             provider_panel = ProvidersOverlay(parent=window.centralWidget())
+            panel_copy = " ".join(
+                label.text() for label in provider_panel.findChildren(QLabel)
+            ).casefold()
+            if "full voice use" not in panel_copy or "typed chat still works" not in panel_copy:
+                raise RuntimeError(
+                    "Model & Providers does not explain the HEARING/THINKING/SPEAKING setup"
+                )
             pills = {
                 button.text()
                 for button in provider_panel.findChildren(QPushButton)
