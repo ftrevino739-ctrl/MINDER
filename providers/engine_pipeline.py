@@ -546,6 +546,8 @@ class PipelineEngine:
             if part is None or not callable(getattr(part, "warmup", None)):
                 continue
 
+            if isinstance(result, asyncio.CancelledError):
+                raise result
             failure = isinstance(result, BaseException) or result is False
             if not failure:
                 continue
