@@ -104,6 +104,10 @@ _VAD_ABSOLUTE_MIN = 0.006  # ...and never below this, so a silent room's own
 _MAX_TOOL_ROUNDS = 4
 
 
+async def _raise_warmup_error(exc: BaseException):
+    raise exc
+
+
 class PipelineEngine:
     """STT -> LLM -> TTS, wearing the Live session's interface."""
 
@@ -494,27 +498,59 @@ class PipelineEngine:
         self._bind_loop()
         self._closed = True
         if self._gen and not self._gen.done():
-            self._gen.cancel()
-        await self._queue.put(None)
+     async def warmup(self) -> None:
+        """Prepare recognition and speech before the first conversation turn.
 
-    async def warmup(self) -> None:
-        """Get every part ready before the user speaks.
-
-        Measured on the speech model: without this the FIRST thing anybody says
-        is answered after 8.9 seconds and everything after it after 1.2. The
-        eight seconds are a one-off cost of bringing the recogniser up, and the
-        worst possible moment to spend them is the first sentence — a person who
-        waits that long assumes it is broken and says it again, which produces
-        two overlapping turns.
+        Providers report a boolean readiness result when they can check one.
+        Older/custom providers may return None; that means the warm-up ran but
+        does not claim a separate probe. Exceptions and explicit False results
+        are surfaced instead of disappearing inside gather(return_exceptions).
         """
-        # Both ends, concurrently: the speech model and the voice each have a
-        # one-off cost, and they do not need each other.
+        parts = (
+            ("stt", "HEARING", self._stt),
+            ("tts", "SPEAKING", self._tts),
+        )
         jobs = []
-        for part in (self._stt, self._tts):
-            warm = getattr(part, "warmup", None)
-            if warm is not None:
-                jobs.append(warm(self._log))
-        if jobs:
+        for slot, label, part in parts:
+            warm = getattr(part, "warmup", None) if part is not None else None
+            if warm is None:
+                continue
+            try:
+                jobs.append((slot, label, part, warm(self._log)))
+            except Exception as exc:
+                jobs.append((slot, label, part, exc))
+
+        if not jobs:
+            return
+
+        results = await asyncio.gather(
+            *(job[3] if not isinstance(job[3], BaseException)
+              else _raise_warmup_error(job[3])
+              for job in jobs),
+            return_exceptions=True,
+        )
+        for (slot, label, part, _awaitable), result in zip(jobs, results):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, BaseException):
+                self._report(f"{label} warm-up", part, result)
+                self._log(
+                    f"ERR: {label} did not finish preparing. "
+                    + (
+                        "Typed requests still work; check HEARING and run TEST."
+                        if slot == "stt"
+                        else "Written replies remain available; check SPEAKING and run TEST."
+                    )
+                )
+            elif result is False:
+                self._log(
+                    f"ERR: {label} is not ready. "
+                    + (
+                        "Typed requests still work; check HEARING and run TEST."
+                        if slot == "stt"
+                        else "Written replies remain available; check SPEAKING and run TEST."
+                    )
+                )bs:
             await asyncio.gather(*jobs, return_exceptions=True)
 
     # ── interruption ─────────────────────────────────────────────────────────
