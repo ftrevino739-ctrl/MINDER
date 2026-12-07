@@ -185,10 +185,24 @@ def main() -> int:
             "enabled": False,
             "source_sha256": "test-source-hash",
         }
+        sample_actions = [
+            {
+                "name": "open_app",
+                "description": "Open an installed desktop application.",
+                "valid": True,
+            },
+            {
+                "name": "web_search",
+                "description": "Search the public web.",
+                "valid": True,
+            },
+        ]
         skill_reconnects = []
         original_get_plugins = window.get_plugins
+        original_get_actions = window.get_actions
         original_audio_change = window.on_audio_device_change
         window.get_plugins = lambda: [sample_skill]
+        window.get_actions = lambda: sample_actions
         window.on_audio_device_change = lambda: skill_reconnects.append(True)
         window._open_plugin_manager()
         skills_panel = window._plugin_manager_overlay
@@ -198,6 +212,10 @@ def main() -> int:
         ]
         if not any("SKILLS & PLUGINS" in text for text in texts):
             raise RuntimeError("Skills panel is missing its user-facing heading")
+        if not any("BUILT-IN ACTIONS" in text for text in texts):
+            raise RuntimeError("Skills panel does not separate built-in actions")
+        if not any("open_app" in text and "web_search" in text for text in texts):
+            raise RuntimeError("Skills panel does not list the built-in action set")
         if not any("reports its own capabilities" in text for text in texts):
             raise RuntimeError("Skills panel does not show what each skill does")
         if not any(
@@ -233,6 +251,7 @@ def main() -> int:
             raise RuntimeError("Skill toggle did not request a context-preserving reconnect")
         skills_panel.close()
         window.get_plugins = original_get_plugins
+        window.get_actions = original_get_actions
         window.on_audio_device_change = original_audio_change
 
         # Instantiate representative frosted-glass overlays without opening
