@@ -937,7 +937,49 @@ class JarvisLive:
         self.request_reconnect(keep_context=True, reason="audio device")
 
     def _on_skills_change(self):
-        """A skill's enabled state changed; rebuild tool declarations, keep context."""
+        """Apply skill changes without discarding the local pipeline's history."""
+        engine = self._engine
+        loop = self._loop
+        if loop is None or loop.is_closed() or not loop.is_running():
+            self.ui.write_log(
+                "SYS: Skill preference saved. It will be loaded by the next session."
+            )
+            return
+
+        if engine is not None and callable(getattr(engine, "update_config", None)):
+            # PipelineEngine owns its conversation history locally. Rebuilding
+            # that engine for a skill toggle would silently erase the thread.
+            # Update declarations on its owning loop instead; a generation
+            # already in progress uses its original schema, and the next
+            # request receives the refreshed skill list.
+            def _refresh_local_tools():
+                if self._engine is not engine:
+                    self.request_reconnect(keep_context=True, reason="skills")
+                    return
+                try:
+                    engine.update_config(self._build_config())
+                except Exception as exc:
+                    self.ui.write_log(
+                        f"ERR: Could not refresh local skills ({exc}); reconnecting."
+                    )
+                    self.request_reconnect(keep_context=True, reason="skills")
+                    return
+                self.ui.write_log(
+                    "SYS: Skills refreshed. The local conversation is preserved; "
+                    "new abilities are available on your next request."
+                )
+
+            try:
+                loop.call_soon_threadsafe(_refresh_local_tools)
+            except RuntimeError as exc:
+                self.ui.write_log(
+                    f"ERR: Could not schedule the skill update ({exc}). "
+                    "It will be loaded by the next session."
+                )
+            return
+
+        # Gemini Live receives its tool declaration list when the session is
+        # created, so rebuild that session using its resumption handle.
         self.request_reconnect(keep_context=True, reason="skills")
 
     def _ensure_executor(self):
