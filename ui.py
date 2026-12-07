@@ -1761,10 +1761,26 @@ class CustomizeOverlay(QWidget):
         # ── Assistant voice — Gemini prebuilt voices ─────────────────────────
         # Names are language-neutral proper nouns, so the row reads the same in
         # every locale. Selecting one and applying rebuilds the Live session.
-        from memory.config_manager import AVAILABLE_VOICES, DEFAULT_VOICE
+        from memory.config_manager import (
+            AVAILABLE_VOICES, DEFAULT_VOICE, get_provider_mode,
+        )
+        pipeline_active = get_provider_mode() == "pipeline"
         lay.addSpacing(4)
-        lay.addWidget(_lbl("ASSISTANT VOICE", 8, color=C.TEXT_DIM,
-                            align=Qt.AlignmentFlag.AlignLeft))
+        lay.addWidget(_lbl(
+            "GEMINI LIVE VOICE" if pipeline_active else "ASSISTANT VOICE",
+            8, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft,
+        ))
+        if pipeline_active:
+            voice_note = QLabel(
+                "This preference is saved for Gemini Live. Your current voice "
+                "is selected separately under ENGINE & PROVIDERS → SPEAKING."
+            )
+            voice_note.setWordWrap(True)
+            voice_note.setFont(QFont("Segoe UI", 7))
+            voice_note.setStyleSheet(
+                f"color: {C.TEXT_DIM}; background: transparent;"
+            )
+            lay.addWidget(voice_note)
         self._sel_voice   = (voice or DEFAULT_VOICE)
         if self._sel_voice not in AVAILABLE_VOICES:
             self._sel_voice = DEFAULT_VOICE
@@ -1976,7 +1992,7 @@ class PluginManagerOverlay(QWidget):
         action_list.setFont(QFont("Courier New", 7))
         action_list.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         action_list.setTextFormat(Qt.TextFormat.PlainText)
-        action_list.setToolTip("\\n".join(
+        action_list.setToolTip("\n".join(
             f"{a.get('name', 'unnamed')}: {a.get('description', '')}"
             for a in built_in
         ))
@@ -2012,7 +2028,7 @@ class PluginManagerOverlay(QWidget):
             empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
             lay.addWidget(empty)
 
-        for p in plugins:
+        for p in self._plugins:
             lay.addLayout(self._build_row(p))
 
         lay.addSpacing(4)
