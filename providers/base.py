@@ -3,14 +3,13 @@ The contract every provider signs — and the only thing the rest of the app is
 allowed to know about this folder.
 
 WHY THIS FOLDER EXISTS
-    The assistant is built on the Gemini Live API, which is one socket carrying
-    audio in, audio out, transcripts and tool calls together. That is the
-    fastest shape there is, and it is also a single point of failure and a
-    single vendor. Some people cannot send their microphone to a third party,
-    some have no Gemini quota left, and some simply want to choose. So this
-    folder adds a second way to hold the conversation — speech recognition, a
-    language model and speech synthesis wired together — and a way to point the
-    one-shot calls at somebody else's API.
+    Gemini Live is one supported way to hold a conversation: one socket carrying
+    audio in, audio out, transcripts and tool calls together. The default is the
+    provider pipeline — speech recognition, a language model and speech
+    synthesis wired together — with a separate adapter for one-shot calls.
+    Some people cannot send their microphone to a third party, some have no
+    Gemini quota left, and some simply want to choose. This package makes those
+    alternatives explicit without silently switching vendors.
 
 WHY IT COSTS NOTHING WHEN IT IS NOT USED
     Nothing in the app imports `providers` unless the configuration says a
