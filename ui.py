@@ -2849,8 +2849,14 @@ class ProvidersOverlay(_HudOverlay):
         title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         outer.addWidget(title)
 
-        sub = QLabel("Choose the services behind MINDER. Keep them on this computer, "
-                     "use cloud services, or combine both. Gemini Live is a separate, opt-in mode.")
+        sub = QLabel(
+            "Choose the services behind MINDER. Keep them on this computer, "
+            "use cloud services, or combine both. In MY OWN SETUP, HEARING "
+            "recognises speech, THINKING understands requests, and SPEAKING "
+            "reads replies aloud. Configure all three for full voice use; "
+            "typed chat still works with THINKING alone. Gemini Live is a "
+            "separate, opt-in mode."
+        )
         sub.setWordWrap(True)
         sub.setFont(QFont("Segoe UI", 9))
         sub.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
