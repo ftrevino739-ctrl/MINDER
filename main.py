@@ -2664,10 +2664,11 @@ class JarvisLive:
             self._resolved_pipeline_parts = parts
 
             # Wake detection is useful only when MINDER can also recognise the
-            # request that follows it. Preserve the saved preference, but pause
-            # it for this session and keep MINDER awake for typed chat until
-            # HEARING is configured. A later restart with STT restores it.
-            if parts["stt"] is None and self._wake_enabled:
+            # request that follows it. Keep the saved preference intact while
+            # HEARING is unavailable, then restore it automatically after the
+            # person configures speech recognition and reconnects.
+            wake_preference = bool(get_wake_word_enabled())
+            if parts["stt"] is None and wake_preference:
                 self._wake_enabled = False
                 self._awake = True
                 if self._wake_detector is not None:
@@ -2680,6 +2681,14 @@ class JarvisLive:
                     "MINDER remains awake for typed requests; configure HEARING "
                     "to use voice wake-up."
                 )
+            elif parts["stt"] is not None:
+                was_paused = not self._wake_enabled and wake_preference
+                self._wake_enabled = wake_preference
+                if was_paused:
+                    self.ui.write_log(
+                        "SYS: HEARING is ready again. Your saved wake-word "
+                        "preference has been restored."
+                    )
 
             caps = dict(getattr(llm, "caps", {}) or {})
             caps["audio_in"] = parts["stt"] is not None
