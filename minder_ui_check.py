@@ -195,6 +195,25 @@ def main() -> int:
                     "Model & Providers is missing quick picks: "
                     + ", ".join(sorted(required_pills - pills))
                 )
+
+            if "THINKING OFF" not in provider_panel._footer.text():
+                raise RuntimeError(
+                    "Provider setup does not explain that an LLM is required"
+                )
+            provider_panel._pipe = {"llm": "test-llm"}
+            provider_panel._update_footer()
+            footer = provider_panel._footer.text()
+            if "HEARING OFF" not in footer or "SPEAKING OFF" not in footer:
+                raise RuntimeError(
+                    "Provider setup does not explain missing voice input/output"
+                )
+            provider_panel._pipe = {
+                "llm": "test-llm", "stt": "test-stt", "tts": "test-tts"
+            }
+            provider_panel._update_footer()
+            if "READY" not in provider_panel._footer.text():
+                raise RuntimeError("Provider setup does not show its ready state")
+
             unexpected = {"GitHub Copilot", "Codex"} & pills
             if unexpected:
                 raise RuntimeError(
