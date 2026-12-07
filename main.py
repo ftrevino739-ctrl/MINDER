@@ -2649,12 +2649,26 @@ class JarvisLive:
             if missing:
                 raise RuntimeError(f"{llm_id} needs: {', '.join(missing)}")
             llm = registry.build(llm_id, llm_cfg)
+
+            # Some gateways publish tool support per MODEL rather than per
+            # endpoint. Resolve it before building the prompt so unavailable
+            # actions are not presented to a chat-only model.
+            tool_support_detail = ""
+            check_tools = getattr(llm, "ensure_tools_known", None)
+            if callable(check_tools):
+                checked = check_tools()
+                if isinstance(checked, tuple) and len(checked) == 2:
+                    tool_status, detail = checked
+                    if tool_status is False:
+                        tool_support_detail = str(detail or "")
+
             llm_caps = dict(getattr(llm, "caps", {}) or {})
             if not llm_caps.get("tools"):
+                detail = f" ({tool_support_detail})" if tool_support_detail else ""
                 self.ui.write_log(
-                    f"ERR: {llm_id} does not support tool calling. "
-                    "MINDER can chat, but it cannot open apps or execute desktop "
-                    "actions with this model. Choose a model marked TOOLS."
+                    f"ERR: {llm_id} has no verified native tool calling{detail}. "
+                    "MINDER can still chat, but it cannot open apps or execute "
+                    "desktop actions with this model. Choose a model marked TOOLS."
                 )
             elif llm_caps.get("tool_format") == "prompt":
                 self.ui.write_log(
