@@ -289,7 +289,9 @@ class TTS(Protocol):
 
     caps: dict
 
-    async def speak(self, text: str, voice: str = "") -> AsyncIterator[bytes]: ...
+    async def speak(
+        self, text: str, voice: str = "", language: str = ""
+    ) -> AsyncIterator[bytes]: ...
 
 
 # ─────────────────────────────────────────────────────────────────────────────
