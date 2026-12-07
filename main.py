@@ -2686,6 +2686,13 @@ class JarvisLive:
             caps["audio_out"] = parts["tts"] is not None
             return caps
         except Exception as exc:
+            # No conversation can handle microphone input until the required
+            # language model is ready. Keep the HUD honest while setup is
+            # incomplete; typed drafts remain visible in the composer.
+            try:
+                self.ui.set_audio_input_available(False)
+            except Exception:
+                pass
             self.ui.write_log(
                 f"ERR: MINDER provider setup required ({exc}). "
                 "No audio or screen data will be sent to Gemini. "
