@@ -323,7 +323,7 @@ PROVIDER = {
          "values": {"backend": "api", "model": "whisper-large-v3-turbo",
                     "base_url": "https://api.groq.com/openai/v1"}},
         {"id": "openai", "label": "OpenAI Whisper",
-         "note": "cloud · needs a key", "local": False,
+         "note": "cloud · API key · usage billed to your OpenAI account", "local": False,
          "values": {"backend": "api", "model": "whisper-1",
                     "base_url": "https://api.openai.com/v1"}},
     ),
