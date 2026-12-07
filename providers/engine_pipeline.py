@@ -928,6 +928,18 @@ class PipelineEngine:
             await self._emit(Msg.heard(text))
             await self.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]})
+        elif self._timing.get("heard_s", 0.0) >= 0.45:
+            # A long enough recording reached recognition but produced no words.
+            # Silence is not a user request, so do not ask the LLM to guess. Give
+            # the person a concrete diagnostic instead of leaving the HUD silent.
+            try:
+                self._log(
+                    "SYS: I couldn't recognise any words in that recording. "
+                    "Check the microphone level/device, speak closer, or try "
+                    "holding push-to-talk until you finish."
+                )
+            except Exception:
+                pass
         return text
 
 
