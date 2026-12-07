@@ -200,10 +200,10 @@ def main() -> int:
         skill_reconnects = []
         original_get_plugins = window.get_plugins
         original_get_actions = window.get_actions
-        original_audio_change = window.on_audio_device_change
+        original_skills_change = window.on_skills_change
         window.get_plugins = lambda: [sample_skill]
         window.get_actions = lambda: sample_actions
-        window.on_audio_device_change = lambda: skill_reconnects.append(True)
+        window.on_skills_change = lambda: skill_reconnects.append(True)
         window._open_plugin_manager()
         skills_panel = window._plugin_manager_overlay
         texts = [
@@ -252,7 +252,7 @@ def main() -> int:
         skills_panel.close()
         window.get_plugins = original_get_plugins
         window.get_actions = original_get_actions
-        window.on_audio_device_change = original_audio_change
+        window.on_skills_change = original_skills_change
 
         # Instantiate representative frosted-glass overlays without opening
         # devices, reading user memory or enabling any real plugin.
