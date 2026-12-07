@@ -751,13 +751,26 @@ class PipelineEngine:
         self._gen = asyncio.create_task(self._generate())
 
     def _start_generation(self) -> None:
-        """Generate now, replacing anything running. Only used where the
-        conversation genuinely moved on — a tool result completing the turn."""
+        """Continue after tool results without cancelling the call-emitting task."""
         self._bind_loop()
-        if self._gen and not self._gen.done():
-            self._gen.cancel()
+        previous = self._gen
+        current = asyncio.current_task()
         self._turn_idle.clear()
-        self._gen = asyncio.create_task(self._generate())
+
+        if previous and not previous.done() and previous is not current:
+            # A fast tool can return before the task that emitted Msg.calls has
+            # quite returned. Wait for that task to finish naturally; cancelling
+            # it here would look exactly like a user interrupt and poison the
+            # conversation with an interruption marker.
+            self._gen = asyncio.create_task(self._generate_after(previous))
+        else:
+            self._gen = asyncio.create_task(self._generate())
+
+    async def _generate_after(self, previous: asyncio.Task) -> None:
+        """Wait for a just-emitted tool-call turn to yield before continuing."""
+        await previous
+        if not self._closed:
+            await self._generate()
 
     async def _generate(self) -> None:
         said: list[str] = []
