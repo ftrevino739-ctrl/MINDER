@@ -1087,15 +1087,30 @@ class JarvisLive:
             self._session_log.append(f"{label}: {content}")
 
     def _pipeline_history_snapshot(self) -> list[dict[str, str]]:
-        """Return completed text exchanges only; never replay a pending request."""
+        """Return unambiguous user/assistant pairs; omit incomplete clusters."""
         with self._conversation_history_lock:
             history = [dict(item) for item in self._conversation_history]
-        while history and history[-1].get("role") != "assistant":
-            history.pop()
-        history = history[-16:]
-        while history and history[0].get("role") != "user":
-            history.pop(0)
-        return history
+
+        completed: list[dict[str, str]] = []
+        pending_user = None
+        ambiguous = False
+        for item in history:
+            role = item.get("role")
+            if role == "user":
+                if pending_user is None and not ambiguous:
+                    pending_user = item
+                else:
+                    # An answer after overlapping submissions cannot safely be
+                    # attributed to either request. Drop this whole cluster.
+                    pending_user = None
+                    ambiguous = True
+            elif role == "assistant":
+                if pending_user is not None:
+                    completed.extend((pending_user, item))
+                pending_user = None
+                ambiguous = False
+
+        return completed[-16:]
 
     def _on_text_command(self, text: str) -> bool:
         """Submit a typed message through the same session contract as voice.
@@ -1125,9 +1140,10 @@ class JarvisLive:
         accepted = submit_text(
             self._loop, self.session, message, on_error=report
         )
-        if accepted:
-            # Typed turns are not returned as input_transcription by either
-            # session engine, so record them at the same acceptance boundary.
+        if accepted and not callable(getattr(self.session, "send_text", None)):
+            # Gemini Live does not return typed requests as input transcripts.
+            # The provider pipeline emits its transcript when the serialized
+            # turn actually begins, preserving user/assistant order.
             self._remember_conversation_message("user", message)
         if accepted and not self.ui.muted:
             self.ui.set_state("THINKING")
