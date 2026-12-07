@@ -21,7 +21,33 @@ class FakeSession:
         self.finished.set()
 
 
+class TextMethodSession(FakeSession):
+    def __init__(self):
+        super().__init__()
+        self.texts = []
+
+    async def send_text(self, text):
+        self.texts.append(text)
+        self.finished.set()
+
+
 class SessionTextDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prefers_engine_typed_text_method_when_available(self):
+        session = TextMethodSession()
+        errors = []
+        accepted = submit_text(
+            asyncio.get_running_loop(),
+            session,
+            "open Calculator",
+            on_error=errors.append,
+        )
+
+        self.assertTrue(accepted)
+        await asyncio.wait_for(session.finished.wait(), timeout=1.0)
+        self.assertEqual(session.texts, ["open Calculator"])
+        self.assertEqual(session.calls, [])
+        self.assertEqual(errors, [])
+
     async def test_sends_typed_text_through_the_active_session(self):
         session = FakeSession()
         errors = []
