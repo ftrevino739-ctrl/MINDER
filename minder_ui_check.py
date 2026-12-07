@@ -156,8 +156,58 @@ def main() -> int:
         if window.hud.state != "LISTENING":
             raise RuntimeError("Thread-safe HUD state update was not delivered")
 
+        # Skills must both explain themselves and refresh the live session
+        # after an ON/OFF change. Patch persistence so this UI test never
+        # touches the user's real plugin configuration.
+        from unittest.mock import patch
+        import memory.config_manager as config_manager
+        sample_skill = {
+            "name": "smoke_test_skill",
+            "description": "A test skill that reports its own capabilities.",
+            "file": "smoke_test_skill.py",
+            "valid": True,
+            "error": "",
+            "enabled": False,
+            "source_sha256": "test-source-hash",
+        }
+        skill_reconnects = []
+        original_get_plugins = window.get_plugins
+        original_audio_change = window.on_audio_device_change
+        window.get_plugins = lambda: [sample_skill]
+        window.on_audio_device_change = lambda: skill_reconnects.append(True)
+        window._open_plugin_manager()
+        skills_panel = window._plugin_manager_overlay
+        texts = [
+            widget.text()
+            for widget in skills_panel.findChildren(QLabel)
+        ]
+        if not any("SKILLS & PLUGINS" in text for text in texts):
+            raise RuntimeError("Skills panel is missing its user-facing heading")
+        if not any("reports its own capabilities" in text for text in texts):
+            raise RuntimeError("Skills panel does not show what each skill does")
+        off_button = next(
+            (button for button in skills_panel.findChildren(QPushButton)
+             if button.text() == "OFF"),
+            None,
+        )
+        if off_button is None:
+            raise RuntimeError("Skills panel is missing the per-skill OFF control")
+        with (
+            patch.object(config_manager, "get_plugin_enabled", return_value=False),
+            patch.object(config_manager, "save_plugin_enabled") as save_plugin,
+        ):
+            off_button.click()
+            app.processEvents()
+        if off_button.text() != "ON" or not save_plugin.called:
+            raise RuntimeError("Skill toggle did not save and update its visible state")
+        if skill_reconnects != [True]:
+            raise RuntimeError("Skill toggle did not request a context-preserving reconnect")
+        skills_panel.close()
+        window.get_plugins = original_get_plugins
+        window.on_audio_device_change = original_audio_change
+
         # Instantiate representative frosted-glass overlays without opening
-        # devices, reading user memory, enabling plugins or taking any action.
+        # devices, reading user memory or enabling any real plugin.
         glass_panels = [
             PluginManagerOverlay([], parent=window.centralWidget()),
             PluginSettingsOverlay([], parent=window.centralWidget()),
@@ -365,6 +415,7 @@ def main() -> int:
         print("[OK] Text composer: keeps drafts unless the session accepts the send")
         print("[OK] HEARING state: HUD and microphone control reflect actual engine input")
         print("[OK] Nine glass overlays: constructed with safe fixtures")
+        print("[OK] Skills UI: descriptions, ON/OFF persistence and session reconnect")
         print("[OK] Model & Providers quick picks and OpenRouter Auto: constructed")
         print("RESULT: MINDER DESKTOP UI STARTUP PASSED")
         return 0
