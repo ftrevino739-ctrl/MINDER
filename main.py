@@ -2804,6 +2804,10 @@ class JarvisLive:
                 # install this returns None in a few microseconds and nothing
                 # below behaves any differently.
                 self._engine_caps = self._resolve_engine_caps()
+                self.ui.set_audio_input_available(
+                    self._engine_caps is None
+                    or bool(self._engine_caps.get("audio_in", False))
+                )
                 config = self._build_config()
 
                 # The conversation itself. `_open_session` gives back a Gemini
