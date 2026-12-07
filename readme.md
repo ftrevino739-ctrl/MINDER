@@ -72,6 +72,7 @@ A model worth checking first is **Mistral Small 4** (`mistralai/mistral-small-26
 ### Privacy and fallback behavior
 
 - A fresh configuration defaults to the provider pipeline.
+- During one application run, the local pipeline keeps a bounded, text-only context tail in RAM and restores completed exchanges after a reconnect (up to 16 messages / 6,000 characters). It excludes images and tool payloads, drops a dangling final user request instead of replaying it automatically, and does not persist this working context to disk. Typed requests are also included in the end-of-session summary.
 - If the pipeline has no configured LLM or its required settings are invalid, MINDER stays idle and reports that provider setup is required.
 - Main conversation and one-shot helper calls in provider mode stay on the selected LLM. A failed provider does not trigger a Gemini fallback or an implicit Gemini credential read.
 - Coding jobs use the separately selected CODING provider when configured; otherwise they use the active pipeline LLM. The coding provider is called provider-only.
