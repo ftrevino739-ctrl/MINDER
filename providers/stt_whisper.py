@@ -414,8 +414,8 @@ PROVIDER = {
               default="cpu", required=False, advanced=True,
               hint="CPU is the default and needs no graphics card"),
         Field("language", "Language", default="", required=False, advanced=True,
-              hint="Leave empty to detect it every time — the right setting "
-                   "unless you only ever speak one language"),
+              hint="Whisper models auto-detect when their response includes language metadata; "
+                   "set an ISO code such as es when using a JSON-only endpoint"),
         Field("base_url", "API address", default="", required=False,
               hint="Only for the api backend, e.g. https://api.groq.com/openai/v1"),
         Field("api_key", "API key", kind="secret", default="", required=False),
