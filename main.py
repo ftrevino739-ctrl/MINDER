@@ -2640,7 +2640,19 @@ class JarvisLive:
                         raise RuntimeError(
                             f"missing required settings: {', '.join(missing)}"
                         )
-                    parts[slot] = registry.build(provider_id, values)
+                    candidate = registry.build(provider_id, values)
+                    # A constructed provider is not necessarily a usable
+                    # provider. Whisper's factory is intentionally lazy, so
+                    # the local backend can be instantiated even when the
+                    # optional faster-whisper package is absent. Check its
+                    # side-effect-free preflight before enabling the mic.
+                    if slot == "stt":
+                        preflight = getattr(candidate, "probe", None)
+                        if callable(preflight):
+                            ready, detail = preflight()
+                            if not ready:
+                                raise RuntimeError(detail or "speech recognition is not ready")
+                    parts[slot] = candidate
                 except Exception as exc:
                     self.ui.write_log(
                         f"ERR: {labels[slot][0].capitalize()} disabled: "
