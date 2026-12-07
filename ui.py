@@ -1922,8 +1922,9 @@ class CustomizeOverlay(QWidget):
 
 
 class PluginManagerOverlay(QWidget):
-    """Floating overlay — lists discovered plugins with per-plugin ON/OFF toggles."""
+    """Manage optional MINDER skills/plugins and refresh the active tool set."""
 
+    changed = pyqtSignal()
     _OW = 420
 
     def __init__(self, plugins: list[dict], parent=None):
@@ -1935,16 +1936,31 @@ class PluginManagerOverlay(QWidget):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(6)
 
-        hdr = QLabel("  PLUGIN MANAGER")
+        hdr = QLabel("  SKILLS & PLUGINS")
         hdr.setFont(QFont("Segoe UI", 12, QFont.Weight.DemiBold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         lay.addWidget(hdr)
+
+        intro = QLabel(
+            "Skills add abilities MINDER can call when you ask. OFF means the "
+            "assistant cannot use that skill. ON makes it available after the "
+            "conversation reconnects. Each enabled file is checked against its "
+            "reviewed source before it runs."
+        )
+        intro.setWordWrap(True)
+        intro.setFont(QFont("Segoe UI", 8))
+        intro.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addWidget(intro)
+
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         lay.addWidget(sep)
 
         if not plugins:
-            empty = QLabel("No plugins found in /plugins.")
+            empty = QLabel(
+                "No extra skills found. Add a valid plugin file to /plugins "
+                "to give MINDER another capability."
+            )
             empty.setFont(QFont("Courier New", 8))
             empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
             lay.addWidget(empty)
@@ -1969,15 +1985,34 @@ class PluginManagerOverlay(QWidget):
         self.adjustSize()
 
     def _build_row(self, p: dict) -> QHBoxLayout:
-        row = QHBoxLayout(); row.setSpacing(6)
+        row = QHBoxLayout(); row.setSpacing(8)
 
-        label_text = p["name"] if p["valid"] else f"{p['name']}  ( {p['file']})"
+        copy = QVBoxLayout()
+        copy.setSpacing(2)
+        label_text = str(p.get("name") or "Unnamed skill")
         lbl = QLabel(label_text)
-        lbl.setFont(QFont("Courier New", 8))
-        lbl.setStyleSheet(f"color: {C.TEXT if p['valid'] else C.TEXT_DIM}; background: transparent;")
+        lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+        lbl.setStyleSheet(
+            f"color: {C.TEXT if p['valid'] else C.TEXT_DIM}; background: transparent;"
+        )
         lbl.setToolTip(p["description"] if p["valid"] else p["error"])
-        lbl.setWordWrap(False)
-        row.addWidget(lbl, stretch=1)
+        lbl.setTextFormat(Qt.TextFormat.PlainText)
+        copy.addWidget(lbl)
+
+        detail = str(p.get("description") or "") if p["valid"] else str(p.get("error") or "Invalid skill")
+        detail_lbl = QLabel(detail)
+        detail_lbl.setFont(QFont("Segoe UI", 7))
+        detail_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        detail_lbl.setWordWrap(True)
+        detail_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        copy.addWidget(detail_lbl)
+
+        file_lbl = QLabel(str(p.get("file") or ""))
+        file_lbl.setFont(QFont("Courier New", 6))
+        file_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        file_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        copy.addWidget(file_lbl)
+        row.addLayout(copy, stretch=1)
 
         btn = QPushButton()
         btn.setFixedSize(72, 24)
@@ -2026,6 +2061,10 @@ class PluginManagerOverlay(QWidget):
         new_val = not get_plugin_enabled(name, source_sha256)
         save_plugin_enabled(name, new_val, source_sha256)
         self._style_toggle(btn, new_val)
+        # Tool declarations are sent when a conversation session is built.
+        # Refresh that session now; otherwise ON/OFF only changes the stored
+        # preference and the current model keeps its stale skill list.
+        self.changed.emit()
 
 
 class _HudOverlay(QWidget):
@@ -6102,7 +6141,7 @@ class MainWindow(QMainWindow):
         mem_btn.clicked.connect(self._open_memory_panel)
         lay.addWidget(mem_btn)
 
-        plugin_btn = QPushButton("  PLUGINS")
+        plugin_btn = QPushButton("  SKILLS")
         plugin_btn.setFixedHeight(26)
         plugin_btn.setFont(QFont("Courier New", 7))
         plugin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -6110,7 +6149,7 @@ class MainWindow(QMainWindow):
         plugin_btn.clicked.connect(self._open_plugin_manager)
         lay.addWidget(plugin_btn)
 
-        settings_btn = QPushButton("  PLUGIN SETTINGS")
+        settings_btn = QPushButton("  SKILL SETTINGS")
         settings_btn.setFixedHeight(26)
         settings_btn.setFont(QFont("Courier New", 7))
         settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -7484,6 +7523,7 @@ class MainWindow(QMainWindow):
         plugins = self.get_plugins() if self.get_plugins else []
         cw = self.centralWidget()
         ov = PluginManagerOverlay(plugins, parent=cw)
+        ov.changed.connect(self._on_skills_changed)
         ov.adjustSize()
         ov.setGeometry(
             (cw.width()  - ov.width())  // 2,
@@ -7493,6 +7533,14 @@ class MainWindow(QMainWindow):
         ov.show()
         ov.raise_()
         self._plugin_manager_overlay = ov   # keep a reference so it isn't GC'd
+
+    def _on_skills_changed(self):
+        """Apply enabled/disabled skills to the live model without losing context."""
+        self._log.append_log(
+            "SYS: Skill updated — reconnecting so MINDER can use the new abilities."
+        )
+        if self.on_audio_device_change:
+            self.on_audio_device_change()
 
     def _open_plugin_settings(self):
         sections = self.get_plugin_settings() if self.get_plugin_settings else []
