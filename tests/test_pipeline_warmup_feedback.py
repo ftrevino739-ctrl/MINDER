@@ -35,6 +35,9 @@ class PipelineWarmupFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("typed requests still work", combined)
         self.assertIn("speaking", combined)
         self.assertIn("written replies remain available", combined)
+        self.assertFalse(engine.caps["audio_in"])
+        self.assertFalse(engine.caps["audio_out"])
+        self.assertFalse(engine._mic)
 
         await engine.close()
 
