@@ -801,7 +801,11 @@ class PipelineEngine:
             await self._emit(Msg.turn_end())
 
     async def _speak(self, text: str) -> None:
-        if self._tts is None or self._tts_failed_this_turn:
+        if (
+            self._tts is None
+            or self._tts_failed_this_turn
+            or not self.caps.get("audio_out", False)
+        ):
             return
         text = _speakable(text)
         if not text.strip():
@@ -985,7 +989,11 @@ class PipelineEngine:
         the engine should not be the thing guessing when someone stopped
         talking.
         """
-        if self._stt is None or not self._mic:
+        if (
+            self._stt is None
+            or not self.caps.get("audio_in", False)
+            or not self._mic
+        ):
             return ""
         pcm, self._mic, self._mic_bytes = b"".join(self._mic), [], 0
         self._mic_limit_reported = False
