@@ -3103,7 +3103,9 @@ class ProvidersOverlay(_HudOverlay):
         if not pid:
             return
         values = self._provider_values_snapshot(pid)
-        if not values.get("base_url") and not values.get("api_key"):
+        declaration = self._registry.get_declaration(pid) or {}
+        if (not values.get("base_url") and not values.get("api_key")
+                and not declaration.get("catalogue_public")):
             return
         fingerprint = self._catalogue_fingerprint(values)
         generation = self._model_requests.begin(pid, fingerprint)
