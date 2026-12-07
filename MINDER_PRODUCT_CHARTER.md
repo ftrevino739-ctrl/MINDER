@@ -82,11 +82,11 @@ Primary acceptance target: **Windows 11 on the user's 8 GB RAM PC** (Ryzen 5-cla
 - Not an autonomous agent with unrestricted permission to delete, send, purchase, install, shut down or alter the user's system.
 - Not a product that silently changes model vendors, uploads microphone/screen data to an unselected provider, or fabricates completion.
 
-## 6. Current implementation reality (2026-12-06 UTC)
+## 6. Current implementation reality (2026-12-07 UTC)
 
-Implemented foundations include the Windows-first Qt desktop application, provider pipeline and live catalog plumbing, STT/TTS adapters, synthetic voice-turn regression, push-to-talk queue boundaries, explicit interruption handling, desktop/browser/file/code tools, confirmation/undo safeguards, plugin hash approvals, persistent memory, session summarization, Liquid Glass UI surfaces, read-only environment diagnostics, and CI coverage.
+Implemented foundations include the Windows-first Qt desktop application, provider pipeline and live catalog plumbing, STT/TTS adapters, synthetic VAD/PTT voice-turn regression, FIFO serialization for overlapping typed and recognized-speech requests, bounded text-only reconnect context, hosted Whisper language metadata mapping into Piper voice selection, explicit interruption handling, desktop/browser/file/code tools, confirmation/undo safeguards, plugin hash approvals, persistent memory, session summarization, Liquid Glass UI surfaces, read-only environment diagnostics, and CI coverage.
 
-The repository's latest verified GitHub Actions run is **#487**, commit `c798a894f46eb7904c9c61981c96889d81621044`. All five jobs passed: Python 3.11, 3.12, 3.13, Windows regression, and provider regression. Each Python matrix job passed 343 unit/safety tests (11 expected platform/environment skips); Windows passed 343 tests (one POSIX-permission skip), Chromium/Firefox local smoke tests, environment doctor, app import, Qt window construction and 125%/150% scaling smoke tests; provider regression passed 137 checks. The TTS adapters now keep per-request voice overrides isolated across concurrent synthesis calls.
+The repository's latest verified GitHub Actions run is **#684**, code commit `8aabe8efd0e1ad69f165702a006f4c4808869a6e`. All five jobs passed: Python 3.11, 3.12, 3.13, Windows regression and provider regression. Each Python matrix job passed 463 unit/safety tests; Windows passed 463 tests (two platform/environment skips), Chromium/Firefox offline checks, environment doctor, app import, Qt window construction and 125%/150% scaling checks; provider regression passed 158 checks with zero failures.
 
 A green CI run is not physical acceptance. The following remain open and must not be described as complete:
 
