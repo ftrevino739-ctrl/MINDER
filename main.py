@@ -1138,7 +1138,8 @@ class JarvisLive:
             self.wake(reason="typed command")
 
         accepted = submit_text(
-            self._loop, self.session, message, on_error=report
+            self._loop, self.session, message, on_error=report,
+            user_input=True,
         )
         if accepted and not callable(getattr(self.session, "send_text", None)):
             # Gemini Live does not return typed requests as input transcripts.
