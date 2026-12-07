@@ -3252,11 +3252,13 @@ class ProvidersOverlay(_HudOverlay):
         row.setSpacing(6)
 
         services = {}
-        for provider_id, entry_id, entry, _decl in self._catalog(slot):
+        for provider_id, entry_id, entry, declaration in self._catalog(slot):
             if entry.get("enabled") is False:
                 continue
             label = " ".join(str(entry.get("label") or "").casefold().split())
-            services[label] = self._sid(provider_id, entry_id)
+            services[label] = (
+                self._sid(provider_id, entry_id), entry, declaration
+            )
 
         # Each shortcut is a real service ID from the selected slot's registry
         # catalogue. No button invents an adapter or bypasses enabled checks.
@@ -3292,9 +3294,11 @@ class ProvidersOverlay(_HudOverlay):
             ).strip().casefold()
 
         for label, service_label, model in featured:
-            target_sid = services.get(service_label)
-            if not target_sid:
+            service = services.get(service_label)
+            if not service:
                 continue
+            target_sid, entry, declaration = service
+            is_available = bool(declaration.get("_available", True))
             if slot == "llm":
                 active = (
                     selected_sid == target_sid
@@ -3322,7 +3326,23 @@ class ProvidersOverlay(_HudOverlay):
                 "Segoe UI", 8,
                 QFont.Weight.DemiBold if active else QFont.Weight.Normal
             ))
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setCursor(
+                Qt.CursorShape.PointingHandCursor
+                if is_available else Qt.CursorShape.ArrowCursor
+            )
+            note = str(entry.get("note") or "").strip()
+            if not is_available:
+                install = str(declaration.get("install") or "").strip()
+                reason = (
+                    f"Not installed: {install}. Select this service in MORE SERVICES "
+                    "to see its installation option."
+                    if install else
+                    "This service is not available on this computer."
+                )
+                button.setToolTip(" · ".join(part for part in (note, reason) if part))
+                button.setEnabled(False)
+            elif note:
+                button.setToolTip(note)
             button.setStyleSheet(f"""
                 QPushButton {{
                     background: {C.PRI_GHO if active else 'rgba(255,255,255,8)'};
