@@ -1092,9 +1092,10 @@ class JarvisLive:
             history = [dict(item) for item in self._conversation_history]
         while history and history[-1].get("role") != "assistant":
             history.pop()
+        history = history[-16:]
         while history and history[0].get("role") != "user":
             history.pop(0)
-        return history[-16:]
+        return history
 
     def _on_text_command(self, text: str) -> bool:
         """Submit a typed message through the same session contract as voice.
