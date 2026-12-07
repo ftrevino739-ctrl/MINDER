@@ -7085,6 +7085,13 @@ class MainWindow(QMainWindow):
                 border: 1px solid {C.BORDER}; border-radius: 12px;
                 text-align: left; padding: 0 8px; }}
             QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"""
+        if not self._audio_input_available:
+            self._wake_btn.setEnabled(False)
+            self._wake_btn.setText("  WAKE WORD: HEARING REQUIRED")
+            self._wake_btn.setStyleSheet(_off)
+            self._wake_sleep_btn.hide()
+            return
+
         self._wake_btn.setEnabled(True)
         if not st["ready"]:
             self._wake_btn.setText("⬇  WAKE WORD: DOWNLOAD")
@@ -7118,6 +7125,16 @@ class MainWindow(QMainWindow):
                 text-align: left; padding: 0 8px; }}
             QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"""
 
+        if not self._audio_input_available:
+            self._ptt_btn.setEnabled(False)
+            self._ptt_btn.setText("  PUSH-TO-TALK: HEARING REQUIRED")
+            self._ptt_btn.setStyleSheet(_off)
+            self._ptt_btn.setToolTip(
+                "Configure a working speech recogniser before using push-to-talk."
+            )
+            return
+
+        self._ptt_btn.setEnabled(True)
         ptt = get_push_to_talk_enabled()
         self._ptt_btn.setText(f"  PUSH-TO-TALK: {chord_label()}" if ptt
                               else "  PUSH-TO-TALK: OFF")
