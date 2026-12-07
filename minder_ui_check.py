@@ -275,6 +275,24 @@ def main() -> int:
         import memory.config_manager as config_manager
         import memory.memory_manager as memory_manager
 
+        # In pipeline mode, the Customize panel must not imply its Gemini
+        # prebuilt voice controls change the active provider TTS voice.
+        with patch.object(config_manager, "get_provider_mode", return_value="pipeline"):
+            pipeline_customize = CustomizeOverlay(parent=window.centralWidget())
+            customize_text = " ".join(
+                label.text()
+                for label in pipeline_customize.findChildren(QLabel)
+            )
+            if (
+                "GEMINI LIVE VOICE" not in customize_text
+                or "ENGINE & PROVIDERS" not in customize_text
+                or "SPEAKING" not in customize_text
+            ):
+                raise RuntimeError(
+                    "Customize panel does not distinguish Gemini Live voice from pipeline TTS"
+                )
+            pipeline_customize.close()
+
         # Exercise the real Model & Providers overlay with empty config fixtures.
         # Provider prefetch hooks are disabled here so this is a strictly
         # offline UI construction test, not a device or endpoint probe.
