@@ -3866,9 +3866,11 @@ class ProvidersOverlay(_HudOverlay):
                 label = provider_id
                 if provider_id:
                     try:
-                        declaration = self._registry.get_declaration(provider_id)
+                        declaration = self._registry.get_declaration(provider_id) or {}
+                        service = self._registry.catalog_entry(provider_id) or {}
                         label = str(
-                            declaration.get("label")
+                            service.get("label")
+                            or declaration.get("label")
                             or declaration.get("name")
                             or provider_id
                         )
