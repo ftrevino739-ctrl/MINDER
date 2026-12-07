@@ -177,6 +177,10 @@ class PipelineEngine:
         # user message in the provider's ordered conversation history.
         self._turn_idle = asyncio.Event()
         self._turn_idle.set()
+        # A shared event alone is not a mutex: several waiting submissions can
+        # wake in the same loop iteration and all believe they own the next turn.
+        # This lock preserves arrival order and lets exactly one submitter claim it.
+        self._turn_submit_lock = asyncio.Lock()
         self._active_turn_start: Optional[int] = None
         self._send_tasks: set[asyncio.Task] = set()
         self._mic: list[bytes] = []
@@ -501,18 +505,15 @@ class PipelineEngine:
         if content in ("", []):
             return
 
-        # Several callers can wait together. Re-check after waking: the first
-        # one to resume starts generation and clears this event before another
-        # waiter can append its request.
-        while not self._turn_idle.is_set():
+        # Serialise all submitters, not just their event wait. An Event wakes
+        # every waiter at once; without this lock they can all append a user
+        # message before the first generation gets a chance to claim the turn.
+        async with self._turn_submit_lock:
             await self._turn_idle.wait()
             if self._closed:
                 raise RuntimeError("conversation session closed before the queued turn could start")
-        if self._closed:
-            raise RuntimeError("conversation session closed before the queued turn could start")
-
-        self._turn_idle.clear()
-        self._active_turn_start = len(self._history)
+            self._turn_idle.clear()
+            self._active_turn_start = len(self._history)
         self._history.append({"role": "user", "content": content})
         if heard_text:
             # Only actual microphone or typed input is surfaced as "You:".
