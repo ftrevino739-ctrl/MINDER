@@ -307,6 +307,29 @@ class SystemTTS:
             shutil.rmtree(td, ignore_errors=True)
 
     # -- the contract -------------------------------------------------------
+    async def warmup(self, log=None) -> bool:
+        """Verify the local speech engine once, off the conversation loop.
+
+        This synthesises only a tiny local test phrase; no network request or
+        external billing is involved.
+        """
+        try:
+            ready, detail = await asyncio.to_thread(self.probe)
+            if log:
+                log(
+                    f"SYS: system voice ready — {detail}"
+                    if ready else
+                    f"ERR: system voice not ready — {detail}"
+                )
+            return bool(ready)
+        except Exception as exc:
+            if log:
+                log(
+                    f"ERR: system voice preflight failed — "
+                    f"{type(exc).__name__}: {str(exc)[:160]}"
+                )
+            return False
+
     async def speak(self, text: str, voice: str = "") -> AsyncIterator[bytes]:
         """24 kHz mono PCM, a sentence at a time.
 
