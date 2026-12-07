@@ -7661,7 +7661,9 @@ class MainWindow(QMainWindow):
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
-        self._apply_state("LISTENING")
+        self._apply_state(
+            "LISTENING" if self._audio_input_available else "HEARING OFF"
+        )
         self._assistant_name = _read_full_config().get("assistant_name", "MINDER") or "MINDER"
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
         # A fresh provider-pipeline install has no LLM yet. Open its setup
