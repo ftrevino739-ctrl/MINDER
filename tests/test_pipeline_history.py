@@ -9,6 +9,51 @@ class HistoryLLM:
 
 
 class PipelineHistoryTests(unittest.TestCase):
+    def test_restore_history_keeps_only_completed_text_turns(self):
+        engine = PipelineEngine(HistoryLLM())
+        count = engine.restore_history([
+            {"role": "assistant", "content": "orphaned assistant preface"},
+            {"role": "user", "content": "Hola, abre el calendario."},
+            {"role": "assistant", "content": "Claro, aquí está el calendario."},
+            {"role": "tool", "name": "open_app", "content": "must not be restored"},
+            {"role": "user", "content": "Esta solicitud quedó incompleta."},
+        ])
+
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            engine._history,
+            [
+                {"role": "user", "content": "Hola, abre el calendario."},
+                {"role": "assistant", "content": "Claro, aquí está el calendario."},
+            ],
+        )
+
+    def test_restore_history_is_bounded_and_keeps_the_recent_exchange(self):
+        engine = PipelineEngine(HistoryLLM())
+        turns = []
+        for index in range(20):
+            turns.extend([
+                {"role": "user", "content": f"Pregunta {index}: " + "x" * 500},
+                {"role": "assistant", "content": f"Respuesta {index}: " + "y" * 500},
+            ])
+
+        count = engine.restore_history(turns)
+
+        self.assertLessEqual(count, 16)
+        self.assertLessEqual(
+            sum(len(item["content"]) for item in engine._history), 6_000
+        )
+        self.assertIn("Pregunta 19", engine._history[-2]["content"])
+        self.assertEqual(engine._history[-1]["role"], "assistant")
+
+    def test_restore_history_requires_a_fresh_engine(self):
+        engine = PipelineEngine(HistoryLLM())
+        engine._history.append({"role": "user", "content": "already started"})
+        with self.assertRaisesRegex(RuntimeError, "fresh pipeline"):
+            engine.restore_history([
+                {"role": "user", "content": "cannot overwrite active context"},
+            ])
+
     def test_oversized_latest_user_message_is_not_trimmed_away(self):
         engine = PipelineEngine(HistoryLLM(), history_chars=120)
         request = "older context " * 80 + "FINAL USER REQUEST"
