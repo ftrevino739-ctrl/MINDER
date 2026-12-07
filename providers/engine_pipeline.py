@@ -282,17 +282,24 @@ class PipelineEngine:
                 continue
             restored.append({"role": role, "content": content})
 
-        # Pair an answer with the latest unmatched user request. If an older
-        # runtime recorded overlapping requests, discard the unanswered one
-        # rather than pairing an answer with the wrong prompt.
+        # Keep only unambiguous user/assistant pairs. Older runtimes could
+        # record two requests before one answer arrived; we cannot know which
+        # request that answer belongs to, so discard the whole ambiguous cluster.
         completed: list[dict[str, str]] = []
         pending_user = None
+        ambiguous = False
         for item in restored:
             if item["role"] == "user":
-                pending_user = item
-            elif pending_user is not None:
-                completed.extend((pending_user, item))
+                if pending_user is None and not ambiguous:
+                    pending_user = item
+                else:
+                    pending_user = None
+                    ambiguous = True
+            elif item["role"] == "assistant":
+                if pending_user is not None:
+                    completed.extend((pending_user, item))
                 pending_user = None
+                ambiguous = False
         restored = completed[-_MAX_RESTORED_HISTORY_MESSAGES:]
 
         total = sum(len(item["content"]) for item in restored)
@@ -504,6 +511,7 @@ class PipelineEngine:
         if self._closed:
             raise RuntimeError("conversation session closed before the queued turn could start")
 
+        self._turn_idle.clear()
         self._active_turn_start = len(self._history)
         self._history.append({"role": "user", "content": content})
         if heard_text:
