@@ -290,6 +290,9 @@ PROVIDER = {
     # The registry's generic hosted-key validation must know about that same
     # supported path, or it disables speech before the factory can use it.
     "shared_api_key_from": "openai_compat@xkiro",
+    # The voice list is public and can be populated before the person enters
+    # credentials; speech itself still requires the account key at runtime.
+    "catalogue_public": True,
     "catalog": (
         {"id": "xkiro", "label": "xKiro · Voice catalogue",
          "note": "cloud · per character · daily allowance varies by plan",
