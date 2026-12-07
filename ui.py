@@ -7563,9 +7563,9 @@ class MainWindow(QMainWindow):
         self._plugin_manager_overlay = ov   # keep a reference so it isn't GC'd
 
     def _on_skills_changed(self):
-        """Apply enabled/disabled skills to the live model without losing context."""
+        """Apply enabled/disabled skills to the current conversation safely."""
         self._log.append_log(
-            "SYS: Skill updated — reconnecting so MINDER can use the new abilities."
+            "SYS: Skill updated — refreshing MINDER's available abilities."
         )
         if self.on_skills_change:
             self.on_skills_change()
