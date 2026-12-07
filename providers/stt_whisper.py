@@ -319,7 +319,7 @@ PROVIDER = {
          "note": "free · private · runs on the CPU", "local": True,
          "values": {"backend": "local", "base_url": "", "api_key": ""}},
         {"id": "groq", "label": "Groq Whisper",
-         "note": "cloud · very fast · free tier", "local": False,
+         "note": "cloud · free tier available · Groq account limits apply", "local": False,
          "values": {"backend": "api", "model": "whisper-large-v3-turbo",
                     "base_url": "https://api.groq.com/openai/v1"}},
         {"id": "openai", "label": "OpenAI Whisper",
