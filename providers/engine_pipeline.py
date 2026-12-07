@@ -739,24 +739,10 @@ class PipelineEngine:
 
     # ── generation ───────────────────────────────────────────────────────────
     def _queue_generation(self) -> None:
-        """Answer this, after whatever is already being answered.
-
-        The first version cancelled the generation in flight. That is right for
-        a person talking over the assistant — and `interrupt()` is what does
-        that — but `send_client_content` is ALSO how a background monitor drops
-        a GPU alert into the conversation, and it fired while the assistant was
-        halfway through answering something else. The answer in progress was
-        cancelled and replaced by a reply about the graphics card.
-
-        Nothing that arrives this way is urgent enough to destroy an answer the
-        user is waiting for. It waits its turn.
-        """
+        """Start the next request after the preceding task has fully yielded."""
         self._bind_loop()
-        if self._gen and not self._gen.done():
-            self._followup = True
-            return
         self._turn_idle.clear()
-        self._gen = asyncio.create_task(self._generate())
+        self._start_generation()
 
     def _start_generation(self) -> None:
         """Continue after tool results without cancelling the call-emitting task."""
@@ -775,8 +761,17 @@ class PipelineEngine:
             self._gen = asyncio.create_task(self._generate())
 
     async def _generate_after(self, previous: asyncio.Task) -> None:
-        """Wait for a just-emitted tool-call turn to yield before continuing."""
-        await previous
+        """Wait for the previous task to yield, then run the queued generation."""
+        try:
+            await previous
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            # Cancellation of the previous turn (for example, the user pressing
+            # stop) is a boundary the queued request may safely follow. A cancel
+            # directed at this waiting task means the queued request itself was
+            # interrupted and must not be run.
+            if current is not None and current.cancelling():
+                raise
         if not self._closed:
             await self._generate()
 
