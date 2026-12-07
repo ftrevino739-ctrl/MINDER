@@ -7736,6 +7736,7 @@ class JarvisUI:
         _apply_ui_scale()
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
+        self._audio_input_available = True
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
         self._win.show()
@@ -7895,13 +7896,14 @@ class JarvisUI:
         self._win.notify_phone_connected()
 
     def set_state(self, state: str):
-        if state == "LISTENING" and not self._win._audio_input_available:
+        if state == "LISTENING" and not self._audio_input_available:
             state = "HEARING OFF"
         self._win._state_sig.emit(state)
 
     def set_audio_input_available(self, available: bool) -> None:
         """Thread-safe update from the engine's actual HEARING capability."""
-        self._win._audio_input_sig.emit(bool(available))
+        self._audio_input_available = bool(available)
+        self._win._audio_input_sig.emit(self._audio_input_available)
 
     def write_log(self, text: str):
         self._win._log_sig.emit(text)
