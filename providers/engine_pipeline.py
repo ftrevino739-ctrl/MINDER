@@ -227,6 +227,18 @@ class PipelineEngine:
                       f"({schema.payload_size(self._declarations):,} chars) — "
                       f"this model's budget.")
 
+    def update_config(self, config) -> None:
+        """Refresh prompt and tool declarations without replacing conversation history.
+
+        This must be called on the asyncio loop that owns this engine. The
+        generation already in flight keeps the tool schema it started with;
+        subsequent requests use the new declarations. This lets enabling or
+        disabling a skill take effect immediately in the local pipeline without
+        throwing away the conversation.
+        """
+        self._bind_loop()
+        self._read_config(config)
+
     def tool_names(self) -> list[str]:
         """What the model was actually offered. main.py uses this to decide what
         the assistant should be told it cannot do."""
