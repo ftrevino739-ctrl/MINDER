@@ -75,10 +75,26 @@ class DirectProviderCatalogTests(unittest.TestCase):
              "supported_parameters": ["tools"], "context_length": 100000},
             {"id": "free/basic:free", "supported_parameters": [],
              "context_length": 8000},
-            {"id": "free/tools:free", "supported_parameters": ["tools"],
+            {"id": "free/tools:free",
+             "supported_parameters": ["tools", "tool_choice"],
              "context_length": 32000},
         ]
         self.assertEqual(_choose_openrouter_free_model(rows), "free/tools:free")
+
+    def test_openrouter_auto_fails_closed_when_free_models_cannot_call_tools(self):
+        with self.assertRaisesRegex(RuntimeError, "native tool calling"):
+            _choose_openrouter_free_model([
+                {
+                    "id": "free/chat-only:free",
+                    "supported_parameters": ["tools"],
+                    "context_length": 128000,
+                },
+                {
+                    "id": "free/text-only:free",
+                    "supported_parameters": [],
+                    "context_length": 32000,
+                },
+            ])
 
     def test_openrouter_auto_fails_closed_without_free_models(self):
         with self.assertRaisesRegex(RuntimeError, "no confirmed free models"):
