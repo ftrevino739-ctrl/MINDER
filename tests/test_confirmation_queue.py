@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import unittest
 
 from core import confirm
@@ -14,10 +15,13 @@ class ConfirmationQueueTests(unittest.TestCase):
             confirm._show_cb,
             confirm._hide_cb,
             confirm._log_cb,
+            confirm._result_cb,
         )
         with confirm._lock:
             self.original_pending = confirm._pending
+            self.original_executing_title = confirm._executing_title
             confirm._pending = None
+            confirm._executing_title = None
 
         self.show_calls = []
         self.hide_calls = []
@@ -29,6 +33,7 @@ class ConfirmationQueueTests(unittest.TestCase):
     def tearDown(self):
         with confirm._lock:
             confirm._pending = self.original_pending
+            confirm._executing_title = self.original_executing_title
         confirm.bind(*self.original_callbacks)
 
     def test_second_request_cannot_replace_the_confirmation_on_screen(self):
@@ -112,6 +117,56 @@ class ConfirmationQueueTests(unittest.TestCase):
 
         self.assertIn("cannot confirm", result.lower())
         self.assertEqual(confirm.pending_title(), "")
+
+
+    def test_second_confirmation_is_blocked_until_approved_action_finishes(self):
+        started = threading.Event()
+        release = threading.Event()
+        results = []
+
+        confirm.bind(
+            lambda title, detail: self.show_calls.append((title, detail)),
+            lambda: self.hide_calls.append(True),
+            on_result=lambda title, status, detail: results.append((title, status, detail)),
+        )
+        first = confirm.request(
+            "slow-first",
+            "First operation",
+            "Review first",
+            lambda: (started.set(), release.wait(timeout=3.0), "first operation completed")[-1],
+        )
+        self.assertIn("[CONFIRMATION_PENDING]", first)
+
+        confirm.resolve(True)
+        self.assertTrue(started.wait(timeout=2.0))
+
+        second = confirm.request(
+            "second", "Second operation", "Review second", lambda: "second ran"
+        )
+        self.assertIn("[CONFIRMATION_BLOCKED]", second)
+        self.assertIn("still running", second)
+        self.assertEqual(self.show_calls, [("First operation", "Review first")])
+
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with confirm._lock:
+                if confirm._executing_title is None:
+                    break
+            time.sleep(0.01)
+
+        with confirm._lock:
+            self.assertIsNone(confirm._executing_title)
+        self.assertEqual(
+            results,
+            [("First operation", "completed", "first operation completed")],
+        )
+
+        third = confirm.request(
+            "third", "Third operation", "Review third", lambda: "third ran"
+        )
+        self.assertIn("[CONFIRMATION_PENDING]", third)
+        self.assertEqual(confirm.pending_title(), "Third operation")
 
 
 if __name__ == "__main__":
