@@ -82,13 +82,15 @@ Primary acceptance target: **Windows 11 on the user's 8 GB RAM PC** (Ryzen 5-cla
 - Not an autonomous agent with unrestricted permission to delete, send, purchase, install, shut down or alter the user's system.
 - Not a product that silently changes model vendors, uploads microphone/screen data to an unselected provider, or fabricates completion.
 
-## 6. Current implementation reality (2026-12-07 UTC)
+## 6. Current implementation reality (2026-12-08 UTC)
 
-Implemented foundations include the Windows-first Qt desktop application, provider pipeline and live catalog plumbing, STT/TTS adapters, synthetic VAD/PTT voice-turn regression, FIFO serialization for overlapping typed and recognized-speech requests, bounded text-only reconnect context, hosted Whisper language metadata mapping into Piper voice selection, explicit interruption handling, desktop/browser/file/code tools, confirmation/undo safeguards, plugin hash approvals, persistent memory, session summarization, Liquid Glass UI surfaces, read-only environment diagnostics, and CI coverage.
+Implemented foundations include the Windows-first Qt desktop application, provider pipeline and live catalog plumbing, STT/TTS adapters, synthetic VAD/PTT voice-turn regression, FIFO serialization for overlapping typed and recognized-speech requests, bounded text-only reconnect context, hosted Whisper language metadata mapping into Piper voice selection, strict tool-response correlation, sequential tool batches that stop safely after unexpected execution exceptions, explicit interruption handling, desktop/browser/file/code tools, confirmation/undo safeguards, a confirmation lane reserved while an approved irreversible operation executes, plugin hash approvals, persistent memory, session summarization, Liquid Glass UI surfaces, read-only environment diagnostics, and CI coverage.
 
-The last fully verified baseline is GitHub Actions run **#686**, code commit `992501148a1d983950fbf57986657418ddfd0522`. All five jobs passed: Python 3.11, 3.12, 3.13, Windows regression and provider regression. Each Python matrix job passed 463 unit/safety tests; Windows passed 463 tests (two platform/environment skips), Chromium/Firefox offline checks, environment doctor, app import, Qt window construction and 125%/150% scaling checks; provider regression passed 158 checks with zero failures.
+The last fully verified baseline is GitHub Actions run **#688**, code commit `28cf04283446e380ac2634530c4cff7918eff3db`. All five jobs passed: Python 3.11, 3.12, 3.13, Windows regression and provider regression. Each Python matrix job passed 466 unit/safety tests; Windows passed 466 tests (two platform/environment skips), Chromium/Firefox offline checks, environment doctor, app import, Qt window construction and 125%/150% scaling checks; provider regression passed 158 checks with zero failures.
 
-The next hardening batch adds strict tool-response correlation: only a response whose ID is still pending in the active turn is accepted; missing, unknown, stale and duplicate responses are ignored, and a returned name cannot overwrite the originating tool name. Regression tests cover those cases and interrupted late results. GitHub Actions run **#688** validated code commit `28cf04283446e380ac2634530c4cff7918eff3db` successfully: **all 5 jobs passed**. Python 3.11, 3.12 and 3.13 each passed 466 tests; Windows passed 466 tests (two platform/environment skips), plus Chromium/Firefox offline checks, compilation, environment doctor, app import, Qt window construction and 125%/150% layout checks; provider regression passed 158 checks with zero failures.
+The latest hardening adds two protections. A failed tool execution is reported as unverified, all later calls in that batch are marked not executed, and genuine cancellation is not converted into a normal tool error. Separately, a second irreversible confirmation cannot be opened while an already approved operation is still running; the confirmation lane is released when its completion/result callback returns.
+
+GitHub Actions run **#698** is validating code commit `53fe6f592a2aee452f225444db889d790e9a230b`. Python 3.11, 3.12 and 3.13 each passed **469 tests**; provider regression passed **158 checks with zero failures**. Windows regression is still running; dependency installation has completed and Playwright browser-runtime installation is underway. Do not treat this run as fully green until the Windows job completes.
 
 A green CI run is not physical acceptance. The following remain open and must not be described as complete:
 
@@ -99,8 +101,6 @@ A green CI run is not physical acceptance. The following remain open and must no
 - Automatic voice barge-in; current interruption is explicit user-triggered cancellation.
 - A genuine custom `Hey MINDER` ONNX model. The inherited “Hey Jarvis” model must remain disabled; no wake-word datasets or personal recordings have been downloaded and no training has started.
 - Final UI polish and display review on the target PC.
-- Free Claude Code is an optional local-process bridge. FCC owns its OAuth and provider catalog; MINDER selects its models through FCC's local API after FCC is installed and configured.
-- Release packaging, upgrade/uninstall behavior, backup/migration checks and documented release artifact.
 
 ## 7. Definition of done
 
