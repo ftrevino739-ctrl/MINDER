@@ -12,6 +12,7 @@ class ConfirmationOutcomeTests(unittest.TestCase):
     def setUp(self):
         self.original = (
             confirm._pending,
+            confirm._executing_title,
             confirm._show_cb,
             confirm._hide_cb,
             confirm._log_cb,
@@ -19,6 +20,7 @@ class ConfirmationOutcomeTests(unittest.TestCase):
         )
         with confirm._lock:
             confirm._pending = None
+            confirm._executing_title = None
         self.shown = []
         self.hidden = []
         self.logs = []
@@ -39,12 +41,13 @@ class ConfirmationOutcomeTests(unittest.TestCase):
     def tearDown(self):
         with confirm._lock:
             confirm._pending = self.original[0]
+            confirm._executing_title = self.original[1]
         (
             confirm._show_cb,
             confirm._hide_cb,
             confirm._log_cb,
             confirm._result_cb,
-        ) = self.original[1:]
+        ) = self.original[2:]
 
     def _request(self, run):
         result = confirm.request(
