@@ -134,5 +134,41 @@ class HostedLanguageToSpeechTests(unittest.IsolatedAsyncioTestCase):
             await engine.close()
 
 
+
+class LocalWhisperTranscriptTests(unittest.TestCase):
+    def test_local_transcript_preserves_spanish_words_accents_and_punctuation(self):
+        from types import SimpleNamespace
+
+        recognizer = WhisperSTT({"backend": "local", "language": "es"})
+        recognizer._model = SimpleNamespace(transcribe=lambda *a, **k: (
+            iter([
+                SimpleNamespace(text="  ¿Qué "),
+                SimpleNamespace(text=" tal? ¡Estoy aquí!  "),
+            ]),
+            SimpleNamespace(language="es", language_probability=0.99),
+        ))
+        result = recognizer._transcribe_blocking(object())
+        self.assertEqual(result, "¿Qué tal? ¡Estoy aquí!")
+        self.assertEqual(recognizer.detected_language, "es")
+
+    def test_short_acknowledgement_does_not_change_established_voice_language(self):
+        recognizer = WhisperSTT({"backend": "local"})
+        recognizer.detected_language = "es"
+        recognizer._accept_language("en", 0.99, "ok")
+        self.assertEqual(recognizer.detected_language, "es")
+
+    def test_long_confident_sentence_can_change_detected_language(self):
+        recognizer = WhisperSTT({"backend": "local"})
+        recognizer.detected_language = "es"
+        recognizer._accept_language("en", 0.90, "Please open the browser for me.")
+        self.assertEqual(recognizer.detected_language, "en")
+
+    def test_low_confidence_language_guess_does_not_switch(self):
+        recognizer = WhisperSTT({"backend": "local"})
+        recognizer.detected_language = "es"
+        recognizer._accept_language("en", 0.40, "Please open the browser for me.")
+        self.assertEqual(recognizer.detected_language, "es")
+
+
 if __name__ == "__main__":
     unittest.main()
