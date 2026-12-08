@@ -1816,6 +1816,8 @@ class JarvisLive:
 
     async def _listen_audio(self):
         print("[MINDER] 🎤 Mic started")
+        from core.audio_feedback import AudioCallbackFeedback
+        audio_feedback = AudioCallbackFeedback(self.ui.write_log)
         if (self._engine is not None
                 and not bool(getattr(self._engine, "caps", {}).get("audio_in"))):
             # Do not open a microphone that this selected engine cannot use.
@@ -1827,6 +1829,11 @@ class JarvisLive:
             return
 
         def callback(indata, frames, time_info, status):
+            # PortAudio reports dropped/incomplete mic blocks through status.
+            # Surface each distinct warning once, without flooding the real-time
+            # callback or misdiagnosing the problem as a language-model failure.
+            audio_feedback.report(status)
+
             # A pipeline recogniser can fail its warm-up after the audio stream
             # has opened. Re-check its capability on every callback so buffered
             # speech is never sent to a backend that already reported failure.
