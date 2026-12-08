@@ -90,6 +90,8 @@ The last fully verified baseline is GitHub Actions run **#688**, code commit `28
 
 The latest hardening adds two protections. A failed tool execution is reported as unverified, all later calls in that batch are marked not executed, and genuine cancellation is not converted into a normal tool error. Separately, a second irreversible confirmation cannot be opened while an already approved operation is still running; the confirmation lane is released when its completion/result callback returns.
 
+Microphone callback diagnostics are now part of the runtime path. Distinct PortAudio warnings, including input overflow with dropped samples, are reported once per stream in the activity log; repeated flags are deduplicated and logger failures cannot interrupt the audio callback. GitHub Actions run **#702** validated code commit `2b0d33f591b89003728d3709f3a1ec9062768f01`: **all 5 jobs passed**. Python 3.11, 3.12 and 3.13 each passed **475 tests**; Windows passed **475 tests (two platform/environment skips)** plus browser, doctor, Qt and 125%/150% layout checks; provider regression passed **158 checks with zero failures**.
+
 GitHub Actions run **#698** validated code commit `53fe6f592a2aee452f225444db889d790e9a230b` successfully: **all 5 jobs passed**. Python 3.11, 3.12 and 3.13 each passed **469 tests**; Windows passed **469 tests (two platform/environment skips)** plus Chromium/Firefox offline checks, source compilation, environment doctor, app import, Qt window construction and 125%/150% layout checks; provider regression passed **158 checks with zero failures**.
 
 A green CI run is not physical acceptance. The following remain open and must not be described as complete:
