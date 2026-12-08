@@ -208,6 +208,7 @@ def resolve(accepted: bool) -> None:
         return
 
     def _worker():
+        global _executing_title
         try:
             try:
                 result = p.run()
