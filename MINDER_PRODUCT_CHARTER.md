@@ -90,7 +90,7 @@ The last fully verified baseline is GitHub Actions run **#688**, code commit `28
 
 The latest hardening adds two protections. A failed tool execution is reported as unverified, all later calls in that batch are marked not executed, and genuine cancellation is not converted into a normal tool error. Separately, a second irreversible confirmation cannot be opened while an already approved operation is still running; the confirmation lane is released when its completion/result callback returns.
 
-GitHub Actions run **#698** is validating code commit `53fe6f592a2aee452f225444db889d790e9a230b`. Python 3.11, 3.12 and 3.13 each passed **469 tests**; provider regression passed **158 checks with zero failures**. Windows regression is still running; dependency installation has completed and Playwright browser-runtime installation is underway. Do not treat this run as fully green until the Windows job completes.
+GitHub Actions run **#698** validated code commit `53fe6f592a2aee452f225444db889d790e9a230b` successfully: **all 5 jobs passed**. Python 3.11, 3.12 and 3.13 each passed **469 tests**; Windows passed **469 tests (two platform/environment skips)** plus Chromium/Firefox offline checks, source compilation, environment doctor, app import, Qt window construction and 125%/150% layout checks; provider regression passed **158 checks with zero failures**.
 
 A green CI run is not physical acceptance. The following remain open and must not be described as complete:
 
