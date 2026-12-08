@@ -40,6 +40,7 @@ This checklist validates the real microphone → STT → selected LLM → TTS �
 | Observation | Likely layer to inspect |
 | --- | --- |
 | Microphone level never moves | Windows microphone permission, selected input device, mute switch, or audio transport |
+| Activity log reports `Microphone input overflow` | The audio driver dropped capture samples before STT; check the selected input device/driver and close CPU-heavy applications. Do not treat this as an LLM failure. |
 | Level moves but transcript is empty/wrong | STT provider, language setting, model availability, microphone gain or noise |
 | Transcript is correct but no answer arrives | LLM provider test, model ID, endpoint, quota or network |
 | Answer appears but no speech is heard | TTS provider/voice, selected output device, Windows volume or audio transport |
