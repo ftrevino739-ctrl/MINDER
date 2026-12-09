@@ -485,7 +485,7 @@ def remember(key: str, value: str, category: str = "notes") -> str:
     if category not in valid:
         return "Not saved: invalid memory category."
     if (not key or len(key) > 80
-            or not re.fullmatch(r"[\\w -]+", key, flags=re.UNICODE)):
+            or not re.fullmatch(r"[\w -]+", key, flags=re.UNICODE)):
         return "Not saved: memory key is empty or invalid."
     if not isinstance(value, str) or not value.strip():
         return "Not saved: memory value is empty."
