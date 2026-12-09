@@ -135,6 +135,20 @@ class MemoryPersistenceTests(unittest.TestCase):
         self.assertIn("Mi hermana vive cerca", result)
         self.assertNotIn("notes/family note [saved/edited ", result)
 
+    def test_recall_memory_searches_recent_session_summaries_without_mixing_fact_categories(self):
+        memory_manager.save_session_summary(
+            "We decided to continue MINDER project memory and provider improvements.",
+            "Spanish",
+        )
+
+        result = memory_manager.search_memory("provider improvements")
+
+        self.assertIn("session summaries/session ", result)
+        self.assertIn("We decided to continue MINDER project memory", result)
+        self.assertEqual(memory_manager.forget("session", "sessions").startswith("Not forgotten"), True)
+        self.assertEqual(memory_manager.peek_last_session()["summary"],
+                         "We decided to continue MINDER project memory and provider improvements.")
+
     def test_peek_last_session_does_not_consume_summary(self):
         memory_manager.save_session_summary("Previous session summary", "Spanish")
 
