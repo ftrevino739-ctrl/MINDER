@@ -803,14 +803,14 @@ async def test_failures_name_the_part():
 
         async def speak(self, text, voice=""):
             # Simulate transport chunks split between the two bytes of samples.
-            yield b"\\x01"
-            yield b"\\x00\\x02\\x00"
+            yield b"\x01"
+            yield b"\x00\x02\x00"
 
     split_logs: list[str] = []
     split_said, split_audio = await run(PipelineEngine(
         LiveLLM(), tts=SplitSampleTTS(), config=Cfg(), log=split_logs.append))
     check("PCM sample bytes split across chunks are reassembled",
-          split_audio == b"\\x01\\x00\\x02\\x00", repr(split_audio))
+          split_audio == b"\x01\x00\x02\x00", repr(split_audio))
     check("valid chunk boundaries do not report a voice error",
           not any("the voice failed" in line for line in split_logs),
           str(split_logs))
@@ -822,7 +822,7 @@ async def test_failures_name_the_part():
         base = "https://voice.example/truncated"
 
         async def speak(self, text, voice=""):
-            yield b"\\x01"
+            yield b"\x01"
 
     truncated_logs: list[str] = []
     truncated_said, truncated_audio = await run(PipelineEngine(
