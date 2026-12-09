@@ -435,10 +435,10 @@ def search_memory(query: str, limit: int = 8) -> str:
     except (TypeError, ValueError, OverflowError):
         result_limit = 8
 
-    rows: list[tuple[int, str, str, str]] = []
+    rows: list[tuple[int, str, str, str, str]] = []
     for cat, items in memory.items():
         if not isinstance(items, dict):
-            continue                     # skip 'sessions', which is a list
+            continue                     # session summaries are indexed separately below
         for key, entry in items.items():
             val = _entry_value(entry)
             if not val:
@@ -448,9 +448,25 @@ def search_memory(query: str, limit: int = 8) -> str:
                 updated = (entry.get("updated", "") if isinstance(entry, dict) else "")
                 rows.append((score, updated, cat, key, val))
 
+    # Session summaries are a separate, short-lived context layer. Index them
+    # for on-demand recall without mixing them into persistent personal facts.
+    sessions = memory.get("sessions", [])
+    if isinstance(sessions, list):
+        for index, entry in enumerate(sessions):
+            if not isinstance(entry, dict):
+                continue
+            summary = str(entry.get("summary", "") or "").strip()
+            if not summary:
+                continue
+            date = str(entry.get("date", "") or "")
+            key = f"session {date or index + 1}"
+            score = _score(words, "sessions", key, summary) if words else 1
+            if score > 0:
+                rows.append((score, date, "session summaries", key, summary))
+
     if not rows:
         return (f"Nothing stored about '{query_text}'." if query_text
-                else "I have not stored anything about this person yet.")
+                else "I have not stored anything about this person or recent sessions yet.")
 
     # Relevance remains primary; the saved date is disclosed, not treated as proof of current truth.
     rows.sort(key=lambda row: (row[1], row[3].casefold()), reverse=True)
@@ -459,8 +475,8 @@ def search_memory(query: str, limit: int = 8) -> str:
         f'{cat}/{_pretty(key)} [saved/edited {updated or "date unknown"}]: {val}'
         for _score_value, updated, cat, key, val in rows[:result_limit]
     ]
-    head = (f"Stored facts matching '{query_text}':" if query_text
-            else "Everything currently stored:")
+    head = (f"Stored facts and session notes matching '{query_text}':" if query_text
+            else "Stored facts and recent session notes:")
     more = (f"\n(+{len(rows) - len(lines)} more — search with a narrower keyword)"
             if len(rows) > len(lines) else "")
     return head + "\n" + "\n".join(lines) + more
