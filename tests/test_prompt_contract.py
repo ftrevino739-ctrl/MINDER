@@ -59,6 +59,11 @@ class CorePromptContractTests(unittest.TestCase):
         self.assertIn("use forget_memory", PROMPT)
         self.assertIn("Never store passwords, API keys, access tokens", PROMPT)
 
+    def test_previous_project_context_uses_recent_session_recall_without_auto_saving(self):
+        self.assertIn("search recall_memory with the", PROMPT)
+        self.assertIn("Session summaries are a separate short rolling context layer", PROMPT)
+        self.assertIn("never convert a summary detail into long-term memory", PROMPT)
+
     def test_actions_must_be_executed_and_reported_truthfully(self):
         self.assertIn("SAYING IT IS NOT DOING IT.", PROMPT)
         self.assertIn(
