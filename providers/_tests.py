@@ -751,9 +751,12 @@ async def test_failures_name_the_part():
 
     async def run(engine):
         said = []
+        audio = []
 
         async def drain():
             async for m in engine.receive():
+                if m.data:
+                    audio.append(m.data)
                 if m.server_content:
                     if m.server_content.output_transcription:
                         said.append(m.server_content.output_transcription.text)
@@ -764,16 +767,72 @@ async def test_failures_name_the_part():
         await engine.send_client_content(
             turns={"role": "user", "parts": [{"text": "hi"}]})
         await asyncio.wait_for(task, 15)
-        return "".join(said)
+        return "".join(said), b"".join(audio)
 
     logs: list[str] = []
-    said = await run(PipelineEngine(LiveLLM(), tts=DeadTTS(), config=Cfg(),
-                                    log=logs.append))
+    said, played = await run(PipelineEngine(LiveLLM(), tts=DeadTTS(), config=Cfg(),
+                                             log=logs.append))
     check("a broken voice is reported as the VOICE",
           any("the voice failed" in l for l in logs), str(logs))
     check("the voice's address is named",
           any("elevenlabs" in l for l in logs), str(logs))
     check("a broken voice does not stop the answer", said == "Hello.", repr(said))
+    check("a broken voice does not emit fake audio", played == b"", repr(played))
+
+    class SilentTTS:
+        caps = {"audio_out": True}
+        base = "https://voice.example/silent"
+
+        async def speak(self, text, voice=""):
+            if False:
+                yield b""
+
+    silent_logs: list[str] = []
+    silent_said, silent_audio = await run(PipelineEngine(
+        LiveLLM(), tts=SilentTTS(), config=Cfg(), log=silent_logs.append))
+    check("an empty TTS stream is reported as a voice failure",
+          any("returned no audible PCM audio" in line for line in silent_logs),
+          str(silent_logs))
+    check("an empty TTS stream preserves the text answer",
+          silent_said == "Hello." and silent_audio == b"",
+          repr((silent_said, silent_audio)))
+
+    class SplitSampleTTS:
+        caps = {"audio_out": True}
+        base = "https://voice.example/chunked"
+
+        async def speak(self, text, voice=""):
+            # Simulate transport chunks split between the two bytes of samples.
+            yield b"\\x01"
+            yield b"\\x00\\x02\\x00"
+
+    split_logs: list[str] = []
+    split_said, split_audio = await run(PipelineEngine(
+        LiveLLM(), tts=SplitSampleTTS(), config=Cfg(), log=split_logs.append))
+    check("PCM sample bytes split across chunks are reassembled",
+          split_audio == b"\\x01\\x00\\x02\\x00", repr(split_audio))
+    check("valid chunk boundaries do not report a voice error",
+          not any("the voice failed" in line for line in split_logs),
+          str(split_logs))
+    check("chunk reassembly preserves the answer",
+          split_said == "Hello.", repr(split_said))
+
+    class TruncatedSampleTTS:
+        caps = {"audio_out": True}
+        base = "https://voice.example/truncated"
+
+        async def speak(self, text, voice=""):
+            yield b"\\x01"
+
+    truncated_logs: list[str] = []
+    truncated_said, truncated_audio = await run(PipelineEngine(
+        LiveLLM(), tts=TruncatedSampleTTS(), config=Cfg(), log=truncated_logs.append))
+    check("incomplete PCM sample is reported instead of silently accepted",
+          any("incomplete 16-bit PCM sample" in line for line in truncated_logs),
+          str(truncated_logs))
+    check("truncated PCM does not interrupt the text response",
+          truncated_said == "Hello." and truncated_audio == b"",
+          repr((truncated_said, truncated_audio)))
 
     logs2: list[str] = []
     from providers.llm_openai import OpenAICompatLLM
