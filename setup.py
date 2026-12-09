@@ -7,8 +7,9 @@ user never pulls Windows-only libraries (and vice-versa). Then it fetches the
 Playwright browsers needed for web automation (current-OS builds only).
 
 Two things it deliberately does NOT install:
-  * the optional local wake word ("Hey Jarvis") — one-click, opt-in, from
-    ⚙ → WAKE WORD inside the app;
+  * the optional local wake word (pretrained "Hey Jarvis") — one-click,
+    opt-in, from ⚙ → WAKE WORD inside the app. A custom "Hey MINDER" ONNX
+    model can be placed at models/wake/hey_minder.onnx; see WAKE_WORD.md;
   * anything for the avatar — the holographic head renders in software on the
     PyQt6 and numpy already listed here. No GPU, no OpenGL, no extra packages.
 """
