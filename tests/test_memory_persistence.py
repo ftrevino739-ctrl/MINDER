@@ -113,7 +113,9 @@ class MemoryPersistenceTests(unittest.TestCase):
         self.assertIn("new status", memory_manager.search_memory("current_project"))
         self.assertEqual(memory_manager.forget("current_project", "projects"), "Forgotten: projects/current_project")
         self.assertIn("other_project", memory_manager.search_memory("other_project"))
-        self.assertEqual(memory_manager.search_memory("current_project"), "Nothing stored about 'current_project'.")
+        remaining = memory_manager.search_memory("current_project")
+        self.assertNotIn("new status", remaining)
+        self.assertIn("keep me", remaining)
 
     def test_memory_search_ignores_accents_and_case(self):
         memory_manager.remember("cancion_favorita", "Música para estudiar", "preferences")
