@@ -983,21 +983,58 @@ class JarvisLive:
                 getattr(self._dashboard, "_bind_error", "") or "")
 
     def _on_text_command(self, text: str):
-        if not self._loop or not self.session:
+        text = str(text or "").strip()
+        if not text:
             return
+
+        # Capture both references together. A reconnect may replace self.session
+        # immediately after this callback is called from the UI worker thread.
+        loop = self._loop
+        session = self.session
+        if loop is None or session is None:
+            self.ui.write_log(
+                "ERR: Text not sent — MINDER is still connecting. "
+                "Try again when the status shows LISTENING."
+            )
+            return
+
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
-        # The selected wake phrase or the WAKE NOW button.
+        # the selected wake phrase or the WAKE NOW button.
         if self._wake_enabled and not self._awake:
-            self.ui.write_log(f"SYS: I'm asleep — say '{self._wake_phrase()}' or tap WAKE NOW first.")
+            self.ui.write_log(
+                f"SYS: I'm asleep — say '{self._wake_phrase()}' or tap WAKE NOW first."
+            )
             return
-        asyncio.run_coroutine_threadsafe(
-            self.session.send_client_content(
+
+        async def _send():
+            await session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
-                turn_complete=True
-            ),
-            self._loop
-        )
+                turn_complete=True,
+            )
+
+        pending = _send()
+        try:
+            future = asyncio.run_coroutine_threadsafe(pending, loop)
+        except Exception as exc:
+            # run_coroutine_threadsafe does not take ownership of the coroutine
+            # when the loop is already closed. Close it here to avoid an
+            # un-awaited-coroutine warning during shutdown/reconnect races.
+            pending.close()
+            self.ui.write_log(
+                f"ERR: Text could not be queued ({type(exc).__name__})."
+            )
+            return
+
+        def _report_delivery(done):
+            try:
+                done.result()
+            except Exception as exc:
+                self.ui.write_log(
+                    f"ERR: Text could not be delivered ({type(exc).__name__})."
+                )
+
+        future.add_done_callback(_report_delivery)
 
     def _tail_active(self) -> bool:
         """True while the speakers may still be finishing our last sentence."""
