@@ -6890,16 +6890,27 @@ class MainWindow(QMainWindow):
         self._wake_btn.setEnabled(True)
         if not st["ready"]:
             self._wake_btn.setText("⬇  WAKE WORD: DOWNLOAD")
+            self._wake_btn.setToolTip(
+                "Downloads the bundled pretrained wake phrase: Hey Jarvis. "
+                "For the custom Hey MINDER phrase, see WAKE_WORD.md."
+            )
             self._wake_btn.setStyleSheet(_off)
             self._wake_sleep_btn.hide()
         elif st["enabled"]:
             self._wake_btn.setText("  WAKE WORD: ON")
+            self._wake_btn.setToolTip(
+                "The active phrase is shown in MINDER's activity log and sleep prompt."
+            )
             self._wake_btn.setStyleSheet(_on)
             self._wake_sleep_btn.show()
             self._wake_sleep_btn.setText("  SLEEP NOW" if st["awake"] else "  WAKE NOW")
             self._wake_sleep_btn.setStyleSheet(_off)
         else:
             self._wake_btn.setText("  WAKE WORD: OFF")
+            self._wake_btn.setToolTip(
+                "The pretrained download listens for Hey Jarvis. "
+                "A custom Hey MINDER ONNX model can replace it; see WAKE_WORD.md."
+            )
             self._wake_btn.setStyleSheet(_off)
             self._wake_sleep_btn.hide()
 
@@ -7030,7 +7041,7 @@ class MainWindow(QMainWindow):
         st = self._wake_state()
         if not st["ready"]:
             # First time: download openwakeword + model in a worker thread.
-            self._wake_btn.setText("⬇  DOWNLOADING… (one-time)")
+            self._wake_btn.setText("⬇  DOWNLOADING HEY JARVIS…")
             self._wake_btn.setEnabled(False)
             def _work():
                 try:
@@ -7056,7 +7067,12 @@ class MainWindow(QMainWindow):
         self._refresh_wake_btns()
 
     def _on_wake_install_done(self, ok: bool, msg: str):
-        self._log_sig.emit(f"SYS: {'Wake word ready.' if ok else 'Wake word setup failed: ' + msg}")
+        # Keep the actual acoustic phrase visible: downloading the pretrained
+        # package does not magically train a detector for the assistant's name.
+        if ok:
+            self._log_sig.emit(f"SYS: {msg}")
+        else:
+            self._log_sig.emit(f"SYS: Wake word setup failed: {msg}")
         self._refresh_wake_btns()
 
     def _tap_wake_manual(self):
