@@ -779,6 +779,41 @@ class JarvisLive:
             if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
                 self.sleep(reason="no speech for 2 minutes")
 
+    def _restore_wake_mode(self) -> bool:
+        """Restore the saved wake-word mode without ever leaving MINDER deaf.
+
+        A saved preference is not proof that the detector can load: its ONNX
+        runtime, model file, or audio dependencies may have changed since the
+        previous launch. Only enter SLEEPING after the detector has actually
+        started. On failure, keep the current session awake and leave the saved
+        preference intact so a later launch can retry after the problem is fixed.
+        """
+        if not self._wake_enabled:
+            self._awake = True
+            self.ui.set_state("LISTENING")
+            self.ui.write_log("SYS: MINDER online.")
+            return False
+
+        if self._ensure_wake_detector():
+            self._awake = False
+            self.ui.set_state("SLEEPING")
+            self.ui.write_log(
+                f"SYS: MINDER online — sleeping. Say '{self._wake_phrase()}' to wake me."
+            )
+            return True
+
+        # Do not gate the microphone when there is no live detector to hear the
+        # wake phrase. This is a session-only fallback; the persisted setting is
+        # retained so MINDER can retry on the next launch.
+        self._wake_enabled = False
+        self._awake = True
+        self.ui.set_state("LISTENING")
+        self.ui.write_log(
+            "ERR: Wake-word mode could not start and has been disabled for this "
+            "session. MINDER remains awake; check WAKE WORD settings and try again."
+        )
+        return False
+
     # ── Wake word: UI callbacks (called from the Qt thread) ──────────────────
 
     def _ui_wake_toggle(self, enable: bool) -> str:
@@ -2680,17 +2715,10 @@ class JarvisLive:
                         # is the whole point, and it is invisible otherwise.
                         self.ui.write_log("SYS: Reconnected — conversation restored.")
 
-                    # Wake word: if enabled, come up ASLEEP (mic gated, silent)
-                    # until the user says "Hey Jarvis" or taps wake in the UI.
-                    if self._wake_enabled:
-                        self._ensure_wake_detector()
-                        self._awake = False
-                        self.ui.set_state("SLEEPING")
-                        self.ui.write_log(f"SYS: MINDER online — sleeping. Say '{self._wake_phrase()}' to wake me.")
-                    else:
-                        self._awake = True
-                        self.ui.set_state("LISTENING")
-                        self.ui.write_log("SYS: MINDER online.")
+                    # Enter SLEEPING only after the local detector has started.
+                    # A stale saved preference must never leave the microphone
+                    # gated when no wake-word model is actually listening.
+                    self._restore_wake_mode()
 
                     # What this machine will not permit, said once, on screen.
                     #
