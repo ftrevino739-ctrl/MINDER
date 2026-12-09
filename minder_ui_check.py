@@ -7,9 +7,12 @@ network. Audio and memory panels use empty fixtures.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -109,6 +112,91 @@ def main() -> int:
         if window.hud.state != "LISTENING":
             raise RuntimeError("Thread-safe HUD state update was not delivered")
 
+        # Exercise the real text-command dispatcher against a fake session.
+        # This is offline and does not instantiate providers or send user data.
+        from main import JarvisLive
+
+        loop = asyncio.new_event_loop()
+        loop_ready = threading.Event()
+
+        def run_command_loop():
+            asyncio.set_event_loop(loop)
+            loop_ready.set()
+            loop.run_forever()
+
+        loop_thread = threading.Thread(
+            target=run_command_loop, daemon=True, name="minder-text-dispatch-check"
+        )
+        loop_thread.start()
+        if not loop_ready.wait(2):
+            raise RuntimeError("Text-command test event loop did not start")
+
+        try:
+            delivered = threading.Event()
+            received = []
+            logs = []
+
+            class FakeSession:
+                async def send_client_content(self, *, turns, turn_complete=True):
+                    received.append((turns, turn_complete))
+                    delivered.set()
+
+            worker = object.__new__(JarvisLive)
+            worker._loop = loop
+            worker.session = FakeSession()
+            worker._wake_enabled = False
+            worker._awake = True
+            worker._wake_detector = SimpleNamespace(phrase="Hey MINDER")
+            worker.ui = SimpleNamespace(write_log=logs.append)
+
+            worker._on_text_command("Prueba de texto")
+            if not delivered.wait(2):
+                raise RuntimeError("Connected text command was not delivered")
+            expected = ({
+                "role": "user",
+                "parts": [{"text": "Prueba de texto"}],
+            }, True)
+            if received != [expected]:
+                raise RuntimeError(f"Unexpected text payload: {received!r}")
+
+            worker.session = None
+            worker._on_text_command("No enviar mientras conecta")
+            if not any("still connecting" in line.lower() for line in logs):
+                raise RuntimeError("Disconnected text command failed silently")
+
+            failed = threading.Event()
+
+            def capture_failure(message):
+                logs.append(message)
+                if "could not be delivered" in message.lower():
+                    failed.set()
+
+            class BrokenSession:
+                async def send_client_content(self, *, turns, turn_complete=True):
+                    raise RuntimeError("controlled test failure")
+
+            worker.ui = SimpleNamespace(write_log=capture_failure)
+            worker.session = BrokenSession()
+            worker._on_text_command("Prueba de error")
+            if not failed.wait(2):
+                raise RuntimeError("Asynchronous text delivery failure was not reported")
+
+            worker._wake_enabled = True
+            worker._awake = False
+            worker.session = FakeSession()
+            worker._on_text_command("No enviar mientras duerme")
+            if not any("i'm asleep" in line.lower() for line in logs):
+                raise RuntimeError("Wake-word sleep gate was not reported")
+            if delivered.is_set() and len(received) != 1:
+                raise RuntimeError("A sleeping assistant sent a typed command")
+
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            loop_thread.join(timeout=2)
+            if loop_thread.is_alive():
+                raise RuntimeError("Text-command test event loop did not stop")
+            loop.close()
+
         # Instantiate representative frosted-glass overlays without opening
         # devices, reading user memory, enabling plugins or taking any action.
         glass_panels = [
@@ -175,6 +263,7 @@ def main() -> int:
         print("[OK] Four main-window frame surfaces: translucent")
         print("[OK] Minimum/default window layouts: non-overlapping")
         print("[OK] Queued state update: delivered")
+        print("[OK] Text dispatch: connected, disconnected, failed, and asleep states")
         print("[OK] Nine glass overlays: constructed with safe fixtures")
         print("RESULT: MINDER DESKTOP UI STARTUP PASSED")
         return 0
