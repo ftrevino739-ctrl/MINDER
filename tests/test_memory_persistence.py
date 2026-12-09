@@ -99,7 +99,7 @@ class MemoryPersistenceTests(unittest.TestCase):
         self.assertIn("invalid memory category", memory_manager.remember("x", "y", "sessions"))
         self.assertIn("key is empty or invalid", memory_manager.remember("../secret", "value"))
         self.assertIn("value is empty", memory_manager.remember("empty", "  "))
-        self.assertEqual(memory_manager.search_memory("", limit=50), "I have not stored anything about this person yet.")
+        self.assertEqual(memory_manager.search_memory("", limit=50), "I have not stored anything about this person or recent sessions yet.")
 
     def test_forget_rejects_session_summary_and_invalid_categories(self):
         memory_manager.save_session_summary("Keep this summary", "es")
@@ -145,7 +145,7 @@ class MemoryPersistenceTests(unittest.TestCase):
 
         self.assertIn("session summaries/session ", result)
         self.assertIn("We decided to continue MINDER project memory", result)
-        self.assertEqual(memory_manager.forget("session", "sessions").startswith("Not forgotten"), True)
+        self.assertEqual(memory_manager.forget("session", "sessions"), "Not forgotten: invalid memory category or key.")
         self.assertEqual(memory_manager.peek_last_session()["summary"],
                          "We decided to continue MINDER project memory and provider improvements.")
 
