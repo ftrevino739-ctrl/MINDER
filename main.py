@@ -515,8 +515,8 @@ TOOL_DECLARATIONS = [
     {
         "name": "recall_memory",
         "description": (
-            "Look up a fact you have stored about the user but which is NOT in "
-            "the memory block of your system prompt. "
+            "Look up a stored personal fact or one of the recent session summaries "
+            "that is NOT in the memory block of your system prompt. "
             "The prompt lists the keys it did not have room for under "
             "'[ALSO REMEMBERED]' — if the user asks about anything named there, "
             "call this FIRST. "
