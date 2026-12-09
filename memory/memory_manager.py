@@ -446,7 +446,7 @@ def search_memory(query: str, limit: int = 8) -> str:
             score = _score(words, cat, key, val) if words else 1
             if score > 0:
                 updated = (entry.get("updated", "") if isinstance(entry, dict) else "")
-            rows.append((score, updated, cat, key, val))
+                rows.append((score, updated, cat, key, val))
 
     if not rows:
         return (f"Nothing stored about '{query_text}'." if query_text
