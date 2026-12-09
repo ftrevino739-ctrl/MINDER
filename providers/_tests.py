@@ -944,6 +944,75 @@ def test_voice_folder_is_writable():
           "_voice_dir" in dir(tts_piper))
 
 
+async def test_sentences_are_spoken_before_the_model_finishes():
+    """The first complete sentence must reach TTS while the model is still streaming."""
+    from providers.engine_pipeline import PipelineEngine
+
+    section("[26] Complete sentences stream to the voice immediately")
+
+    class LLM:
+        caps = {"tools": False, "tool_format": None}
+        model = "streaming-test"
+
+        def __init__(self):
+            self.tts = None
+            self.spoken_before_second = False
+
+        async def chat(self, messages, tools=None, **kw):
+            yield {"text": "First sentence. "}
+            # The model has not delivered the rest of the answer yet. The
+            # first sentence must already have reached the voice provider.
+            self.spoken_before_second = bool(self.tts.said)
+            yield {"text": "Second sentence."}
+
+    class TTS:
+        caps = {"audio_out": True}
+
+        def __init__(self):
+            self.said = []
+
+        async def speak(self, text, voice="", language=""):
+            self.said.append(text)
+            yield b"\\x01\\x00" * 64
+
+    llm, tts = LLM(), TTS()
+    llm.tts = tts
+    engine = PipelineEngine(llm, tts=tts, config=Cfg(), log=lambda _m: None)
+    spoken_text = []
+    audio_bytes = bytearray()
+    ended = False
+
+    async def drain():
+        nonlocal ended
+        async for message in engine.receive():
+            if message.data:
+                audio_bytes.extend(message.data)
+            if message.server_content:
+                output = message.server_content.output_transcription
+                if output and output.text:
+                    spoken_text.append(output.text)
+                if message.server_content.turn_complete:
+                    ended = True
+                    return
+
+    task = asyncio.create_task(drain())
+    await engine.send_client_content(
+        turns={"role": "user", "parts": [{"text": "say two sentences"}]})
+    await asyncio.wait_for(task, 15)
+
+    check("the first sentence reached TTS before the model finished",
+          llm.spoken_before_second, repr(tts.said))
+    check("each complete sentence was synthesised exactly once",
+          tts.said == ["First sentence.", "Second sentence."], repr(tts.said))
+    check("the transcript preserves both sentences in order",
+          "".join(spoken_text) == "First sentence.Second sentence.",
+          repr(spoken_text))
+    check("both sentences produced playable PCM",
+          len(audio_bytes) == 256 and any(audio_bytes),
+          f"{len(audio_bytes)} bytes")
+    check("the streamed answer closes its turn", ended)
+
+
 async def test_it_speaks_before_the_tool_runs():
     """A gap where the user has spoken and hears nothing is the failure."""
     import time as _t
@@ -1733,6 +1802,7 @@ async def main() -> int:
     test_addresses()
     test_costs_nothing_when_unused()
     await test_it_speaks_before_the_tool_runs()
+    await test_sentences_are_spoken_before_the_model_finishes()
     await test_a_tool_is_not_run_twice()
     await test_injections_are_not_the_user()
     test_what_reaches_the_voice()
