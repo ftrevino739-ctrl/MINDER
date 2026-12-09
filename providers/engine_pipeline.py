@@ -744,6 +744,8 @@ class PipelineEngine:
         t0 = time.monotonic()
         first = None
         total = 0
+        has_signal = False
+        trailing_byte = b""
         # The language the user was heard speaking, handed to a voice that has
         # one per language. A voice that does not take the argument never sees
         # it — this is the only place that knows both halves.
@@ -753,11 +755,39 @@ class PipelineEngine:
             kwargs["language"] = language
         try:
             async for pcm in self._tts.speak(text, **kwargs):
-                if pcm:
-                    if first is None:
-                        first = time.monotonic() - t0
-                    total += len(pcm)
-                    await self._emit(Msg.audio(pcm))
+                if pcm is None or pcm == b"":
+                    continue
+                if not isinstance(pcm, (bytes, bytearray, memoryview)):
+                    raise TypeError(
+                        "the voice provider yielded non-byte audio; expected "
+                        "24 kHz mono 16-bit PCM"
+                    )
+
+                # Providers stream at arbitrary transport boundaries. A
+                # network packet may end between the low and high byte of one
+                # 16-bit sample, so carry that byte into the next block rather
+                # than handing an invalid frame to the speaker queue.
+                block = trailing_byte + bytes(pcm)
+                trailing_byte = block[-1:] if len(block) % 2 else b""
+                if trailing_byte:
+                    block = block[:-1]
+                if not block:
+                    continue
+
+                if first is None:
+                    first = time.monotonic() - t0
+                total += len(block)
+                has_signal = has_signal or any(block)
+                await self._emit(Msg.audio(block))
+
+            if trailing_byte:
+                raise RuntimeError(
+                    "the voice provider ended with an incomplete 16-bit PCM sample"
+                )
+            if total == 0 or not has_signal:
+                raise RuntimeError(
+                    "the voice provider returned no audible PCM audio"
+                )
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -765,6 +795,10 @@ class PipelineEngine:
             # in a way that cost real time: with a broken voice the assistant
             # reported "I could not reach the model", which sent the search to
             # the language model — the one part that was working.
+            #
+            # A provider can also finish successfully while yielding no audio,
+            # or return malformed PCM. Treat both as voice failures so a silent
+            # answer is never mistaken for a successful spoken response.
             self._report("the voice", self._tts, e)
             return
 
