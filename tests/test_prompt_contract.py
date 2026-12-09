@@ -38,6 +38,20 @@ class CorePromptContractTests(unittest.TestCase):
         )
         self.assertIn("Do not mix two languages in one reply.", PROMPT)
 
+    def test_follow_up_references_use_recent_context_without_guessing(self):
+        self.assertIn("Treat each new message as part of the same conversation", PROMPT)
+        self.assertIn('"the second"', PROMPT)
+        self.assertIn('"hazlo también"', PROMPT)
+        self.assertIn("Carry forward relevant details already supplied", PROMPT)
+        self.assertIn("Never treat your own earlier promise as proof", PROMPT)
+
+    def test_continue_resumes_unfinished_work_and_respects_action_state(self):
+        self.assertIn(
+            "resume the most recent unfinished task from its actual recorded state",
+            PROMPT,
+        )
+        self.assertIn("A new subject or explicit correction", PROMPT)
+
     def test_actions_must_be_executed_and_reported_truthfully(self):
         self.assertIn("SAYING IT IS NOT DOING IT.", PROMPT)
         self.assertIn(
