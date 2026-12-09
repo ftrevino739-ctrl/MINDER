@@ -52,7 +52,7 @@ except Exception as _e:            # noqa: BLE001 - reported, never fatal
 from core.confirm import MAX_DETAIL_CHARS as _MAX_CONFIRM_DETAIL_CHARS
 
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QInputDialog,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView, QGraphicsDropShadowEffect,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
@@ -2770,14 +2770,30 @@ class MemoryOverlay(_HudOverlay):
                 meta.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
                 line.addWidget(meta)
 
-                rm = QPushButton("")
-                rm.setFixedSize(20, 20)
-                rm.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+                edit = QPushButton("EDIT")
+                edit.setFixedHeight(22)
+                edit.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+                edit.setCursor(Qt.CursorShape.PointingHandCursor)
+                edit.setToolTip("Edit this remembered fact")
+                edit.setStyleSheet(f"""
+                    QPushButton {{ background: transparent; color: {C.PRI_DIM};
+                        border: 1px solid {C.BORDER}; border-radius: 8px;
+                        padding: 1px 6px; }}
+                    QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; }}
+                """)
+                edit.clicked.connect(
+                    lambda _=False, c=r["category"], k=r["key"], v=r["value"]:
+                        self._edit(c, k, v))
+                line.addWidget(edit)
+
+                rm = QPushButton("×")
+                rm.setFixedSize(22, 22)
+                rm.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
                 rm.setCursor(Qt.CursorShape.PointingHandCursor)
                 rm.setToolTip("Forget this")
                 rm.setStyleSheet(f"""
                     QPushButton {{ background: transparent; color: {C.TEXT_DIM};
-                        border: 1px solid {C.BORDER}; border-radius: 12px; }}
+                        border: 1px solid {C.BORDER}; border-radius: 11px; }}
                     QPushButton:hover {{ color: {C.RED}; border-color: {C.RED}; }}
                 """)
                 rm.clicked.connect(
@@ -2809,6 +2825,23 @@ class MemoryOverlay(_HudOverlay):
         # hint is not final until then. Harmless when the first pass already
         # got it right: _settle is idempotent.
         QTimer.singleShot(0, lambda g=before: self._settle(g))
+
+    def _edit(self, category: str, key: str, value: str):
+        updated, accepted = QInputDialog.getMultiLineText(
+            self, "Edit remembered fact",
+            f"{category} / {key}",
+            value,
+        )
+        if not accepted:
+            return
+        updated = updated.strip()
+        if not updated:
+            return
+        from memory.memory_manager import remember
+        result = remember(key, updated, category)
+        if not result.startswith("Remembered:"):
+            return
+        QTimer.singleShot(0, self._rebuild)
 
     def _forget(self, category: str, key: str):
         from memory.memory_manager import forget
