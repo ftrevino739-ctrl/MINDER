@@ -122,7 +122,8 @@ class MemoryPersistenceTests(unittest.TestCase):
 
         result = memory_manager.search_memory("MUSICA")
 
-        self.assertIn("preferences/cancion favorita: Música para estudiar", result)
+        self.assertIn("preferences/cancion favorita [saved/edited ", result)
+        self.assertIn("Música para estudiar", result)
 
     def test_memory_search_matches_whole_words_not_substrings(self):
         memory_manager.remember("family_note", "La familia es importante", "notes")
@@ -130,8 +131,9 @@ class MemoryPersistenceTests(unittest.TestCase):
 
         result = memory_manager.search_memory("mi")
 
-        self.assertIn("relationships/sister: Mi hermana vive cerca", result)
-        self.assertNotIn("notes/family note:", result)
+        self.assertIn("relationships/sister [saved/edited ", result)
+        self.assertIn("Mi hermana vive cerca", result)
+        self.assertNotIn("notes/family note [saved/edited ", result)
 
     def test_peek_last_session_does_not_consume_summary(self):
         memory_manager.save_session_summary("Previous session summary", "Spanish")
