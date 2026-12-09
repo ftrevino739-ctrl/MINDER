@@ -1,7 +1,7 @@
 import json
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 from threading import RLock
 from pathlib import Path
 import os
@@ -185,7 +185,12 @@ def _recursive_update(target: dict, updates: dict) -> bool:
                 changed = True
         else:
             new_val  = _truncate_value(str(value["value"] if isinstance(value, dict) else value))
-            entry    = {"value": new_val, "updated": datetime.now().strftime("%Y-%m-%d")}
+            now = datetime.now(timezone.utc)
+            entry = {
+                "value": new_val,
+                "updated": now.strftime("%Y-%m-%d"),
+                "updated_at": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
+            }
             existing = target.get(key, {})
             if not isinstance(existing, dict) or existing.get("value") != new_val:
                 target[key] = entry
@@ -440,16 +445,18 @@ def search_memory(query: str, limit: int = 8) -> str:
                 continue
             score = _score(words, cat, key, val) if words else 1
             if score > 0:
-                rows.append((score, cat, key, val))
+                updated = (entry.get("updated", "") if isinstance(entry, dict) else "")
+            rows.append((score, updated, cat, key, val))
 
     if not rows:
         return (f"Nothing stored about '{query_text}'." if query_text
                 else "I have not stored anything about this person yet.")
 
-    rows.sort(key=lambda row: (-row[0], row[2].casefold()))
+    # Relevance remains primary; the saved date is disclosed, not treated as proof of current truth.
+    rows.sort(key=lambda row: (-row[0], row[1], row[3].casefold()))
     lines = [
-        f"{cat}/{_pretty(key)}: {val}"
-        for _score_value, cat, key, val in rows[:result_limit]
+        f'{cat}/{_pretty(key)} [saved/edited {updated or "date unknown"}]: {val}'
+        for _score_value, updated, cat, key, val in rows[:result_limit]
     ]
     head = (f"Stored facts matching '{query_text}':" if query_text
             else "Everything currently stored:")
@@ -474,6 +481,7 @@ def all_entries_for_ui() -> list[dict]:
                 "key":      key,
                 "value":    val,
                 "updated":  (entry.get("updated", "") if isinstance(entry, dict) else ""),
+                "updated_at": (entry.get("updated_at", "") if isinstance(entry, dict) else ""),
             })
     rows.sort(key=lambda r: (r["updated"] or "0000-00-00"), reverse=True)
     return rows
