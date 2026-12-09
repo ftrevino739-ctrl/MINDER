@@ -95,6 +95,26 @@ class MemoryPersistenceTests(unittest.TestCase):
         self.assertEqual(memory_manager.search_memory("temporary_note"), "Nothing stored about 'temporary_note'.")
 
 
+    def test_remember_rejects_invalid_categories_keys_and_empty_values(self):
+        self.assertIn("invalid memory category", memory_manager.remember("x", "y", "sessions"))
+        self.assertIn("key is empty or invalid", memory_manager.remember("../secret", "value"))
+        self.assertIn("value is empty", memory_manager.remember("empty", "  "))
+        self.assertEqual(memory_manager.search_memory("", limit=50), "I have not stored anything about this person yet.")
+
+    def test_forget_rejects_session_summary_and_invalid_categories(self):
+        memory_manager.save_session_summary("Keep this summary", "es")
+        self.assertIn("invalid memory category", memory_manager.forget("anything", "sessions"))
+        self.assertEqual(memory_manager.peek_last_session()["summary"], "Keep this summary")
+
+    def test_remember_updates_existing_key_and_forget_removes_only_that_key(self):
+        memory_manager.remember("current_project", "old status", "projects")
+        memory_manager.remember("current_project", "new status", "projects")
+        memory_manager.remember("other_project", "keep me", "projects")
+        self.assertIn("new status", memory_manager.search_memory("current_project"))
+        self.assertEqual(memory_manager.forget("current_project", "projects"), "Forgotten: projects/current_project")
+        self.assertIn("other_project", memory_manager.search_memory("other_project"))
+        self.assertEqual(memory_manager.search_memory("current_project"), "Nothing stored about 'current_project'.")
+
     def test_memory_search_ignores_accents_and_case(self):
         memory_manager.remember("cancion_favorita", "Música para estudiar", "preferences")
 
