@@ -991,12 +991,26 @@ class _ReasoningFilter:
 
     _OPEN = ("<think>", "<thinking>", "<reasoning>")
     _CLOSE = ("</think>", "</thinking>", "</reasoning>")
-    _HOLD = max(len(t) for t in _OPEN + _CLOSE)
 
     def __init__(self) -> None:
         self._buf = ""
         self._inside = False
         self.hid = 0            # characters removed, for the timing report
+
+    @staticmethod
+    def _possible_tag_suffix(text: str, tags: tuple[str, ...]) -> int:
+        """Length of the longest tail that could still complete one of tags.
+
+        Holding a fixed number of characters from every chunk delayed speech
+        even when the chunk ended in ordinary punctuation. Only an actual
+        partial tag needs to wait for the next provider token.
+        """
+        maximum = min(len(text), max((len(tag) - 1 for tag in tags), default=0))
+        for size in range(maximum, 0, -1):
+            suffix = text[-size:]
+            if any(tag.startswith(suffix) for tag in tags):
+                return size
+        return 0
 
     def feed(self, chunk: str) -> str:
         """Whatever of `chunk` is safe to say out loud."""
@@ -1018,25 +1032,23 @@ class _ReasoningFilter:
             self._buf = self._buf[idx + len(tag):]
             self._inside = True
 
-        # Hold back enough characters to recognise a tag that is still arriving,
-        # WHETHER OR NOT we are inside a block.
-        #
-        # The first version cleared the buffer outright while inside, on the
-        # reasoning that all of it was hidden anyway. It is — but the tail of it
-        # may be the first half of the CLOSING tag, and dropping that means the
-        # block never ends and the entire rest of the answer is swallowed.
-        # Measured against a stream split character by character, the whole reply
-        # disappeared.
-        keep = self._HOLD - 1
+        # Retain only a suffix that could genuinely finish a tag. A sentence
+        # ending in ". " is safe immediately; a tail like "<thi" is not.
         if self._inside:
-            if len(self._buf) > keep:
-                self.hid += len(self._buf) - keep
-                self._buf = self._buf[-keep:]
+            keep = self._possible_tag_suffix(self._buf, self._CLOSE)
+            hidden = len(self._buf) - keep
+            if hidden:
+                self.hid += hidden
+                self._buf = self._buf[-keep:] if keep else ""
             return "".join(out)
 
-        if len(self._buf) > keep:
+        keep = self._possible_tag_suffix(self._buf, self._OPEN)
+        if keep:
             out.append(self._buf[:-keep])
             self._buf = self._buf[-keep:]
+        else:
+            out.append(self._buf)
+            self._buf = ""
         return "".join(out)
 
     def flush(self) -> str:

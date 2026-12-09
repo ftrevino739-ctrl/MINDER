@@ -1265,6 +1265,10 @@ def test_reasoning_is_not_read_aloud():
           run(["<reasoning>a</reasoning>B<thinking>c</thinking>D"]) == "BD")
     check("a reply with no thinking is untouched",
           run(["Just an answer."]) == "Just an answer.")
+    guard = _ReasoningFilter()
+    check("a complete sentence is not held behind the reasoning-tag guard",
+          guard.feed("A complete sentence. ") == "A complete sentence. ",
+          repr(guard._buf))
     check("an unterminated block is dropped, not spoken",
           run(["<think>never finished..."]) == "")
 
