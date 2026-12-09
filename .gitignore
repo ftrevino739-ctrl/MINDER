@@ -43,6 +43,10 @@ ENV/
 Thumbs.db
 desktop.ini
 
+# ── Local custom wake-word models (see WAKE_WORD.md) ──────────────────────────
+models/wake/*.onnx
+models/wake/*.tflite
+
 # ── Runtime output ────────────────────────────────────────────────────────────
 *.log
 logs/
