@@ -3807,14 +3807,28 @@ class ProvidersOverlay(_HudOverlay):
 
         if pid in self._sample_active:
             return
+
+        # Read UI-backed settings before reserving the worker slot. If a
+        # field has been removed during a panel rebuild, or the output-device
+        # setting cannot be read, report it without leaving PLAY SAMPLE stuck.
+        try:
+            values = self._values(pid)
+            output_device = get_output_device()
+            fingerprint = self._provider_values_fingerprint(values)
+        except Exception as exc:
+            self._say(
+                pid,
+                f"Could not prepare voice sample ({type(exc).__name__}). "
+                "Check the provider settings and selected speakers.",
+                C.ACC,
+            )
+            return
+
         self._sample_active.add(pid)
-        values = self._values(pid)
-        output_device = get_output_device()
         self._say(pid, "generating a short Spanish sample and playing it…",
                   C.TEXT_DIM)
         generation = self._probe_generation.get(pid, 0) + 1
         self._probe_generation[pid] = generation
-        fingerprint = self._provider_values_fingerprint(values)
 
         def work():
             try:
@@ -3835,8 +3849,16 @@ class ProvidersOverlay(_HudOverlay):
             result["sample_test"] = True
             self._probe_ready.emit(pid, generation, result)
 
-        threading.Thread(target=work, daemon=True,
-                         name=f"tts-sample-{pid}").start()
+        try:
+            threading.Thread(target=work, daemon=True,
+                             name=f"tts-sample-{pid}").start()
+        except Exception as exc:
+            self._sample_active.discard(pid)
+            self._say(
+                pid,
+                f"Could not start voice sample worker ({type(exc).__name__}).",
+                C.ACC,
+            )
 
     def _on_probe_ready(self, pid: str, generation: int, result: dict) -> None:
         """Apply a worker result on the Qt thread, ignoring stale results."""
