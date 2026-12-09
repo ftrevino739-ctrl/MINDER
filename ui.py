@@ -3817,8 +3817,20 @@ class ProvidersOverlay(_HudOverlay):
         fingerprint = self._provider_values_fingerprint(values)
 
         def work():
-            result = diagnostics.play_tts_sample(
-                self._registry, pid, values, output_device)
+            try:
+                result = diagnostics.play_tts_sample(
+                    self._registry, pid, values, output_device)
+            except Exception as exc:
+                # Always deliver a completion signal so PLAY SAMPLE can be
+                # pressed again; never strand its per-provider busy guard.
+                result = {
+                    "ok": False,
+                    "message": (
+                        f"Sample test failed unexpectedly "
+                        f"({type(exc).__name__}). Check the activity log."
+                    ),
+                    "vision": None,
+                }
             result["fingerprint"] = fingerprint
             result["sample_test"] = True
             self._probe_ready.emit(pid, generation, result)

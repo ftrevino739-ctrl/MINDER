@@ -555,7 +555,13 @@ def play_pcm(pcm: bytes, name: str = "", sample_rate: int = 24000) -> dict:
         samples = np.frombuffer(pcm, dtype="<i2")
         if samples.size == 0:
             return {"ok": False, "verdict": "The voice provider returned no audio."}
-        idx = resolve(name, "output")
+        requested = (name or "").strip()
+        idx = resolve(requested, "output")
+        if requested and requested != DEFAULT_LABEL and idx is None:
+            return {"ok": False, "verdict": (
+                f"Selected output device '{requested}' is unavailable. "
+                "Choose another speaker or System default."
+            )}
         sd.play(samples, samplerate=rate, device=idx)
         sd.wait()
     except Exception as e:
