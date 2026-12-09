@@ -125,7 +125,7 @@ MINDER is not “100% complete” or production-ready until all of the following
 |---|---|---|
 | 1. Product foundation | MINDER identity, inherited-source attribution, Windows-first architecture, CI | Implemented; CI green |
 | 2. Provider architecture | Explicit LLM/STT/TTS selection, catalog, no silent fallback, errors/retries | Foundation implemented; live provider choice and hardware measurement pending |
-| 3. Conversation and memory | Multi-turn context, long-session summaries, persistent user-controlled memory | Automated foundations implemented; contextual follow-up contract strengthened; real user workflow acceptance pending |
+| 3. Conversation and memory | Multi-turn context, long-session summaries, persistent user-controlled memory | Explicit opt-in saves, inspect/update/forget tool path and validation implemented; real user workflow acceptance pending |
 | 4. Voice | PTT/VAD, STT→LLM→TTS, device handling, explicit interrupt | Synthetic regression green; physical audio and latency acceptance pending |
 | 5. Computer agency | Desktop/browser/files/code/reminders/system tools, approvals and undo | Automated safety coverage; target-PC workflow acceptance pending |
 | 6. Interface | Liquid Glass HUD, provider, memory, audio and confirmation surfaces | Qt construction and scaling smoke tests green; visual/hardware polish pending |
@@ -141,3 +141,12 @@ MINDER is an independent adaptation of Mark LVI by FatihMakes, not a clean-room 
 Before every substantial change, ask: **Does this make MINDER better at listening, understanding, remembering, safely acting on, or reporting work on the user's computer?** If not, it is not core scope.
 
 Do not optimize for a green mock test by weakening real safety. Do not replace missing functionality with claims. Do not start wake-word training or download large datasets as a substitute for completing the core assistant. Keep the central product definition intact.
+
+
+### Memory consent and controls (feature branch)
+
+- Long-term fact storage is opt-in: MINDER must not persist a personal detail merely because it appeared in conversation. The save tool description and core prompt require an explicit user instruction such as “remember this” / “guarda esto”.
+- Users can inspect stored facts by asking what MINDER remembers (local recall lookup), correct a fact by saving the replacement to the same category/key, and forget a specific fact through the new `forget_memory` tool.
+- Memory writes validate category, key and non-empty value. Forgetting is restricted to the six user-facing fact categories and cannot target internal session summaries.
+- The prompt prohibits storing credentials, financial account details, sensitive personal data, private transcripts and microphone recordings. This is a model/tool policy guard, not a substitute for a formal data-loss-prevention classifier.
+- Regression tests cover opt-in language, key/category validation, update-in-place, scoped forgetting and preservation of session summaries.
