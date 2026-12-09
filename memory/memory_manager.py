@@ -453,7 +453,8 @@ def search_memory(query: str, limit: int = 8) -> str:
                 else "I have not stored anything about this person yet.")
 
     # Relevance remains primary; the saved date is disclosed, not treated as proof of current truth.
-    rows.sort(key=lambda row: (-row[0], row[1], row[3].casefold()))
+    rows.sort(key=lambda row: (row[1], row[3].casefold()), reverse=True)
+    rows.sort(key=lambda row: row[0], reverse=True)
     lines = [
         f'{cat}/{_pretty(key)} [saved/edited {updated or "date unknown"}]: {val}'
         for _score_value, updated, cat, key, val in rows[:result_limit]
