@@ -1745,6 +1745,17 @@ class JarvisLive:
             _mic_dev  = audio_devices.resolve(_mic_name, "input")
             if _mic_dev is not None:
                 print(f"[MINDER] 🎤 Input device: {_mic_name}")
+            elif _mic_name and _mic_name != audio_devices.DEFAULT_LABEL:
+                # resolve() deliberately returns None when a saved headset
+                # has disappeared or can no longer be opened. Keep the app
+                # usable with the OS default, but make the route change visible
+                # in the HUD instead of silently listening to another mic.
+                _notice = (
+                    f"SYS: Microphone '{_mic_name}' is unavailable; "
+                    "MINDER is using the system default microphone."
+                )
+                print(f"[MINDER] ⚠️  {_notice}")
+                self.ui.write_log(_notice)
             try:
                 _mic_stream = _open_mic(_mic_dev)
             except Exception as _e:
