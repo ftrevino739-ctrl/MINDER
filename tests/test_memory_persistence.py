@@ -246,5 +246,30 @@ class MemoryPersistenceTests(unittest.TestCase):
 
 
 
+    def test_remember_records_utc_edit_timestamp_and_search_discloses_save_date(self):
+        memory_manager.remember("current_project", "MINDER is being developed", "projects")
+
+        entry = memory_manager.load_memory()["projects"]["current_project"]
+        timestamp = entry.get("updated_at", "")
+        self.assertTrue(timestamp.endswith("Z"))
+        self.assertIn("T", timestamp)
+        self.assertRegex(entry.get("updated", ""), r"^\d{4}-\d{2}-\d{2}$")
+
+        result = memory_manager.search_memory("current_project")
+        self.assertIn(f"saved/edited {entry['updated']}", result)
+        self.assertIn("MINDER is being developed", result)
+
+    def test_legacy_memory_without_timestamp_remains_searchable(self):
+        memory_manager.save_memory({
+            "projects": {"legacy_project": {"value": "Older project status", "updated": "2024-01-02"}}
+        })
+
+        result = memory_manager.search_memory("legacy_project")
+
+        self.assertIn("saved/edited 2024-01-02", result)
+        self.assertIn("Older project status", result)
+
+
+
 if __name__ == "__main__":
     unittest.main()
