@@ -3,22 +3,25 @@ The contract every provider signs — and the only thing the rest of the app is
 allowed to know about this folder.
 
 WHY THIS FOLDER EXISTS
-    The assistant is built on the Gemini Live API, which is one socket carrying
-    audio in, audio out, transcripts and tool calls together. That is the
-    fastest shape there is, and it is also a single point of failure and a
-    single vendor. Some people cannot send their microphone to a third party,
-    some have no Gemini quota left, and some simply want to choose. So this
-    folder adds a second way to hold the conversation — speech recognition, a
-    language model and speech synthesis wired together — and a way to point the
-    one-shot calls at somebody else's API.
+    Gemini Live is one supported way to hold a conversation: one socket carrying
+    audio in, audio out, transcripts and tool calls together. The default is the
+    provider pipeline — speech recognition, a language model and speech
+    synthesis wired together — with a separate adapter for one-shot calls.
+    Some people cannot send their microphone to a third party, some have no
+    Gemini quota left, and some simply want to choose. This package makes those
+    alternatives explicit without silently switching vendors.
 
 WHY IT COSTS NOTHING WHEN IT IS NOT USED
     Nothing in the app imports `providers` unless the configuration says a
-    provider is selected. When the mode is "gemini" — the default, and what
-    every existing install has — this package is never executed at all. No
-    import, no discovery, no thread, no measurable startup cost.
+    provider is selected. When Gemini Live is explicitly selected, this package
+    is not executed at all: no import, no discovery, no thread, no measurable
+    startup cost.
 
     That is why the folder CAN be deleted and also why deleting it is pointless.
+
+    The provider pipeline is the default conversation engine; Gemini Live is
+    selected explicitly in ENGINE & PROVIDERS. The providers package is loaded
+    only when that pipeline is selected.
 
     Inside a provider file the same discipline applies one level down: heavy
     imports (`faster_whisper`, `httpx`, a TTS engine) live inside `factory()`
@@ -94,6 +97,10 @@ DEFAULT_CAPS: dict[str, Any] = {
     # handed forty tools picks the wrong one, or emits JSON that does not parse.
     # So a small engine states a budget and schema.budget() fills it core-first.
     "max_tools": None,
+
+    # Does the selected engine have a working speech recognizer? This is
+    # separate from the microphone device being present or unmuted.
+    "audio_in": False,
 
     # Does the engine produce speech itself? An LLM-only provider does not; the
     # pipeline engine is what gives it a voice.
@@ -285,7 +292,9 @@ class TTS(Protocol):
 
     caps: dict
 
-    async def speak(self, text: str, voice: str = "") -> AsyncIterator[bytes]: ...
+    async def speak(
+        self, text: str, voice: str = "", language: str = ""
+    ) -> AsyncIterator[bytes]: ...
 
 
 # ─────────────────────────────────────────────────────────────────────────────

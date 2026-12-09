@@ -95,12 +95,35 @@ class MemoryPersistenceTests(unittest.TestCase):
         self.assertEqual(memory_manager.search_memory("temporary_note"), "Nothing stored about 'temporary_note'.")
 
 
+    def test_remember_rejects_invalid_categories_keys_and_empty_values(self):
+        self.assertIn("invalid memory category", memory_manager.remember("x", "y", "sessions"))
+        self.assertIn("key is empty or invalid", memory_manager.remember("../secret", "value"))
+        self.assertIn("value is empty", memory_manager.remember("empty", "  "))
+        self.assertEqual(memory_manager.search_memory("", limit=50), "I have not stored anything about this person or recent sessions yet.")
+
+    def test_forget_rejects_session_summary_and_invalid_categories(self):
+        memory_manager.save_session_summary("Keep this summary", "es")
+        self.assertIn("invalid memory category", memory_manager.forget("anything", "sessions"))
+        self.assertEqual(memory_manager.peek_last_session()["summary"], "Keep this summary")
+
+    def test_remember_updates_existing_key_and_forget_removes_only_that_key(self):
+        memory_manager.remember("current_project", "old status", "projects")
+        memory_manager.remember("current_project", "new status", "projects")
+        memory_manager.remember("other_project", "keep me", "projects")
+        self.assertIn("new status", memory_manager.search_memory("current_project"))
+        self.assertEqual(memory_manager.forget("current_project", "projects"), "Forgotten: projects/current_project")
+        self.assertIn("other_project", memory_manager.search_memory("other_project"))
+        remaining = memory_manager.search_memory("current_project")
+        self.assertNotIn("new status", remaining)
+        self.assertIn("keep me", remaining)
+
     def test_memory_search_ignores_accents_and_case(self):
         memory_manager.remember("cancion_favorita", "Música para estudiar", "preferences")
 
         result = memory_manager.search_memory("MUSICA")
 
-        self.assertIn("preferences/cancion favorita: Música para estudiar", result)
+        self.assertIn("preferences/cancion favorita [saved/edited ", result)
+        self.assertIn("Música para estudiar", result)
 
     def test_memory_search_matches_whole_words_not_substrings(self):
         memory_manager.remember("family_note", "La familia es importante", "notes")
@@ -108,8 +131,23 @@ class MemoryPersistenceTests(unittest.TestCase):
 
         result = memory_manager.search_memory("mi")
 
-        self.assertIn("relationships/sister: Mi hermana vive cerca", result)
-        self.assertNotIn("notes/family note:", result)
+        self.assertIn("relationships/sister [saved/edited ", result)
+        self.assertIn("Mi hermana vive cerca", result)
+        self.assertNotIn("notes/family note [saved/edited ", result)
+
+    def test_recall_memory_searches_recent_session_summaries_without_mixing_fact_categories(self):
+        memory_manager.save_session_summary(
+            "We decided to continue MINDER project memory and provider improvements.",
+            "Spanish",
+        )
+
+        result = memory_manager.search_memory("provider improvements")
+
+        self.assertIn("session summaries/session ", result)
+        self.assertIn("We decided to continue MINDER project memory", result)
+        self.assertEqual(memory_manager.forget("session", "sessions"), "Not forgotten: invalid memory category or key.")
+        self.assertEqual(memory_manager.peek_last_session()["summary"],
+                         "We decided to continue MINDER project memory and provider improvements.")
 
     def test_peek_last_session_does_not_consume_summary(self):
         memory_manager.save_session_summary("Previous session summary", "Spanish")
@@ -221,6 +259,31 @@ class MemoryPersistenceTests(unittest.TestCase):
             memory_manager.search_memory("", limit=1000).count("projects/"),
             50,
         )
+
+
+
+    def test_remember_records_utc_edit_timestamp_and_search_discloses_save_date(self):
+        memory_manager.remember("current_project", "MINDER is being developed", "projects")
+
+        entry = memory_manager.load_memory()["projects"]["current_project"]
+        timestamp = entry.get("updated_at", "")
+        self.assertTrue(timestamp.endswith("Z"))
+        self.assertIn("T", timestamp)
+        self.assertRegex(entry.get("updated", ""), r"^\d{4}-\d{2}-\d{2}$")
+
+        result = memory_manager.search_memory("current_project")
+        self.assertIn(f"saved/edited {entry['updated']}", result)
+        self.assertIn("MINDER is being developed", result)
+
+    def test_legacy_memory_without_timestamp_remains_searchable(self):
+        memory_manager.save_memory({
+            "projects": {"legacy_project": {"value": "Older project status", "updated": "2024-01-02"}}
+        })
+
+        result = memory_manager.search_memory("legacy_project")
+
+        self.assertIn("saved/edited 2024-01-02", result)
+        self.assertIn("Older project status", result)
 
 
 

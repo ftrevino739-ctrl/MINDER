@@ -52,7 +52,7 @@ except Exception as _e:            # noqa: BLE001 - reported, never fatal
 from core.confirm import MAX_DETAIL_CHARS as _MAX_CONFIRM_DETAIL_CHARS
 
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QInputDialog,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView, QGraphicsDropShadowEffect,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
@@ -1761,10 +1761,26 @@ class CustomizeOverlay(QWidget):
         # ── Assistant voice — Gemini prebuilt voices ─────────────────────────
         # Names are language-neutral proper nouns, so the row reads the same in
         # every locale. Selecting one and applying rebuilds the Live session.
-        from memory.config_manager import AVAILABLE_VOICES, DEFAULT_VOICE
+        from memory.config_manager import (
+            AVAILABLE_VOICES, DEFAULT_VOICE, get_provider_mode,
+        )
+        pipeline_active = get_provider_mode() == "pipeline"
         lay.addSpacing(4)
-        lay.addWidget(_lbl("ASSISTANT VOICE", 8, color=C.TEXT_DIM,
-                            align=Qt.AlignmentFlag.AlignLeft))
+        lay.addWidget(_lbl(
+            "GEMINI LIVE VOICE" if pipeline_active else "ASSISTANT VOICE",
+            8, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft,
+        ))
+        if pipeline_active:
+            voice_note = QLabel(
+                "This preference is saved for Gemini Live. Your current voice "
+                "is selected separately under ENGINE & PROVIDERS → SPEAKING."
+            )
+            voice_note.setWordWrap(True)
+            voice_note.setFont(QFont("Segoe UI", 7))
+            voice_note.setStyleSheet(
+                f"color: {C.TEXT_DIM}; background: transparent;"
+            )
+            lay.addWidget(voice_note)
         self._sel_voice   = (voice or DEFAULT_VOICE)
         if self._sel_voice not in AVAILABLE_VOICES:
             self._sel_voice = DEFAULT_VOICE
@@ -1922,11 +1938,13 @@ class CustomizeOverlay(QWidget):
 
 
 class PluginManagerOverlay(QWidget):
-    """Floating overlay — lists discovered plugins with per-plugin ON/OFF toggles."""
+    """Manage optional MINDER skills/plugins and refresh the active tool set."""
 
+    changed = pyqtSignal()
     _OW = 420
 
-    def __init__(self, plugins: list[dict], parent=None):
+    def __init__(self, plugins: list[dict], actions: list[dict] | None = None,
+                 parent=None):
         super().__init__(parent)
         _apply_glass_surface(self, radius=18)
         self.setFixedWidth(self._OW)
@@ -1935,21 +1953,82 @@ class PluginManagerOverlay(QWidget):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(6)
 
-        hdr = QLabel("  PLUGIN MANAGER")
+        hdr = QLabel("  SKILLS & PLUGINS")
         hdr.setFont(QFont("Segoe UI", 12, QFont.Weight.DemiBold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         lay.addWidget(hdr)
+
+        self._plugins = [dict(p) for p in (plugins or [])]
+        self._actions = [dict(a) for a in (actions or [])]
+        intro = QLabel(
+            "This list contains add-on Python skills in the /plugins folder. "
+            "Built-in MINDER actions are separate and are not switched off here. "
+            "ON makes an approved add-on available on the next request. "
+            "Gemini Live reconnects to refresh its tools; the local pipeline "
+            "updates in place and keeps your conversation. MINDER checks the "
+            "reviewed source before first use."
+        )
+        intro.setWordWrap(True)
+        intro.setFont(QFont("Segoe UI", 8))
+        intro.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addWidget(intro)
+
+        built_in = [a for a in self._actions if a.get("valid", True)]
+        invalid_actions = len(self._actions) - len(built_in)
+        action_hdr = QLabel(
+            f"BUILT-IN ACTIONS  ·  {len(built_in)} READY"
+            + (f"  ·  {invalid_actions} UNAVAILABLE" if invalid_actions else "")
+        )
+        action_hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        action_hdr.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+        lay.addWidget(action_hdr)
+
+        action_names = [str(a.get("name") or "") for a in built_in]
+        visible_names = action_names[:14]
+        if len(action_names) > len(visible_names):
+            visible_names.append(f"+{len(action_names) - len(visible_names)} more")
+        action_list = QLabel("  ·  ".join(n for n in visible_names if n))
+        action_list.setWordWrap(True)
+        action_list.setFont(QFont("Courier New", 7))
+        action_list.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        action_list.setTextFormat(Qt.TextFormat.PlainText)
+        action_list.setToolTip("\n".join(
+            f"{a.get('name', 'unnamed')}: {a.get('description', '')}"
+            for a in built_in
+        ))
+        lay.addWidget(action_list)
+
+        action_note = QLabel(
+            "Built-in actions are not toggled here. The selected model must "
+            "support tool calling to execute them."
+        )
+        action_note.setWordWrap(True)
+        action_note.setFont(QFont("Segoe UI", 7))
+        action_note.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addWidget(action_note)
+
+        self._summary = QLabel()
+        self._summary.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._summary.setStyleSheet(
+            f"color: {C.PRI}; background: transparent; padding: 2px 0;"
+        )
+        self._summary.setTextFormat(Qt.TextFormat.PlainText)
+        lay.addWidget(self._summary)
+        self._refresh_summary()
+
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         lay.addWidget(sep)
 
-        if not plugins:
-            empty = QLabel("No plugins found in /plugins.")
+        if not self._plugins:
+            empty = QLabel(
+                "No add-on skills found. Built-in MINDER actions remain available."
+            )
             empty.setFont(QFont("Courier New", 8))
             empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
             lay.addWidget(empty)
 
-        for p in plugins:
+        for p in self._plugins:
             lay.addLayout(self._build_row(p))
 
         lay.addSpacing(4)
@@ -1968,16 +2047,48 @@ class PluginManagerOverlay(QWidget):
         lay.addWidget(close_btn)
         self.adjustSize()
 
-    def _build_row(self, p: dict) -> QHBoxLayout:
-        row = QHBoxLayout(); row.setSpacing(6)
+    def _refresh_summary(self) -> None:
+        total = len(self._plugins)
+        valid = sum(bool(p.get("valid")) for p in self._plugins)
+        active = sum(
+            bool(p.get("valid") and p.get("enabled"))
+            for p in self._plugins
+        )
+        off = valid - active
+        broken = total - valid
+        self._summary.setText(
+            f"{valid} VALID  ·  {active} ON  ·  {off} OFF  ·  {broken} BROKEN"
+        )
 
-        label_text = p["name"] if p["valid"] else f"{p['name']}  ( {p['file']})"
+    def _build_row(self, p: dict) -> QHBoxLayout:
+        row = QHBoxLayout(); row.setSpacing(8)
+
+        copy = QVBoxLayout()
+        copy.setSpacing(2)
+        label_text = str(p.get("name") or "Unnamed skill")
         lbl = QLabel(label_text)
-        lbl.setFont(QFont("Courier New", 8))
-        lbl.setStyleSheet(f"color: {C.TEXT if p['valid'] else C.TEXT_DIM}; background: transparent;")
+        lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+        lbl.setStyleSheet(
+            f"color: {C.TEXT if p['valid'] else C.TEXT_DIM}; background: transparent;"
+        )
         lbl.setToolTip(p["description"] if p["valid"] else p["error"])
-        lbl.setWordWrap(False)
-        row.addWidget(lbl, stretch=1)
+        lbl.setTextFormat(Qt.TextFormat.PlainText)
+        copy.addWidget(lbl)
+
+        detail = str(p.get("description") or "") if p["valid"] else str(p.get("error") or "Invalid skill")
+        detail_lbl = QLabel(detail)
+        detail_lbl.setFont(QFont("Segoe UI", 7))
+        detail_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        detail_lbl.setWordWrap(True)
+        detail_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        copy.addWidget(detail_lbl)
+
+        file_lbl = QLabel(str(p.get("file") or ""))
+        file_lbl.setFont(QFont("Courier New", 6))
+        file_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        file_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        copy.addWidget(file_lbl)
+        row.addLayout(copy, stretch=1)
 
         btn = QPushButton()
         btn.setFixedSize(72, 24)
@@ -2026,6 +2137,16 @@ class PluginManagerOverlay(QWidget):
         new_val = not get_plugin_enabled(name, source_sha256)
         save_plugin_enabled(name, new_val, source_sha256)
         self._style_toggle(btn, new_val)
+        for plugin in self._plugins:
+            if (plugin.get("name") == name
+                    and plugin.get("source_sha256", "") == source_sha256):
+                plugin["enabled"] = new_val
+                break
+        self._refresh_summary()
+        # Tool declarations are sent when a conversation session is built.
+        # Refresh that session now; otherwise ON/OFF only changes the stored
+        # preference and the current model keeps its stale skill list.
+        self.changed.emit()
 
 
 class _HudOverlay(QWidget):
@@ -2649,14 +2770,30 @@ class MemoryOverlay(_HudOverlay):
                 meta.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
                 line.addWidget(meta)
 
-                rm = QPushButton("")
-                rm.setFixedSize(20, 20)
-                rm.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+                edit = QPushButton("EDIT")
+                edit.setFixedHeight(22)
+                edit.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+                edit.setCursor(Qt.CursorShape.PointingHandCursor)
+                edit.setToolTip("Edit this remembered fact")
+                edit.setStyleSheet(f"""
+                    QPushButton {{ background: transparent; color: {C.PRI_DIM};
+                        border: 1px solid {C.BORDER}; border-radius: 8px;
+                        padding: 1px 6px; }}
+                    QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; }}
+                """)
+                edit.clicked.connect(
+                    lambda _=False, c=r["category"], k=r["key"], v=r["value"]:
+                        self._edit(c, k, v))
+                line.addWidget(edit)
+
+                rm = QPushButton("×")
+                rm.setFixedSize(22, 22)
+                rm.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
                 rm.setCursor(Qt.CursorShape.PointingHandCursor)
                 rm.setToolTip("Forget this")
                 rm.setStyleSheet(f"""
                     QPushButton {{ background: transparent; color: {C.TEXT_DIM};
-                        border: 1px solid {C.BORDER}; border-radius: 12px; }}
+                        border: 1px solid {C.BORDER}; border-radius: 11px; }}
                     QPushButton:hover {{ color: {C.RED}; border-color: {C.RED}; }}
                 """)
                 rm.clicked.connect(
@@ -2688,6 +2825,23 @@ class MemoryOverlay(_HudOverlay):
         # hint is not final until then. Harmless when the first pass already
         # got it right: _settle is idempotent.
         QTimer.singleShot(0, lambda g=before: self._settle(g))
+
+    def _edit(self, category: str, key: str, value: str):
+        updated, accepted = QInputDialog.getMultiLineText(
+            self, "Edit remembered fact",
+            f"{category} / {key}",
+            value,
+        )
+        if not accepted:
+            return
+        updated = updated.strip()
+        if not updated:
+            return
+        from memory.memory_manager import remember
+        result = remember(key, updated, category)
+        if not result.startswith("Remembered:"):
+            return
+        QTimer.singleShot(0, self._rebuild)
 
     def _forget(self, category: str, key: str):
         from memory.memory_manager import forget
@@ -2849,8 +3003,14 @@ class ProvidersOverlay(_HudOverlay):
         title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         outer.addWidget(title)
 
-        sub = QLabel("Choose the services behind MINDER. Keep them on this computer, "
-                     "use cloud services, or combine both. Gemini Live is a separate, opt-in mode.")
+        sub = QLabel(
+            "Choose the services behind MINDER. Keep them on this computer, "
+            "use cloud services, or combine both. In MY OWN SETUP, HEARING "
+            "recognises speech, THINKING understands requests, and SPEAKING "
+            "reads replies aloud. Configure all three for full voice use; "
+            "typed chat still works with THINKING alone. Gemini Live is a "
+            "separate, opt-in mode."
+        )
         sub.setWordWrap(True)
         sub.setFont(QFont("Segoe UI", 9))
         sub.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
@@ -2992,7 +3152,9 @@ class ProvidersOverlay(_HudOverlay):
         if not pid:
             return
         values = self._provider_values_snapshot(pid)
-        if not values.get("base_url") and not values.get("api_key"):
+        declaration = self._registry.get_declaration(pid) or {}
+        if (not values.get("base_url") and not values.get("api_key")
+                and not declaration.get("catalogue_public")):
             return
         fingerprint = self._catalogue_fingerprint(values)
         generation = self._model_requests.begin(pid, fingerprint)
@@ -3093,18 +3255,7 @@ class ProvidersOverlay(_HudOverlay):
             return
         box = entry[0]
         keep = box.currentData() or box.currentText()
-        previous = box.blockSignals(True)
-        try:
-            box.clear()
-            for value, label in items:
-                box.addItem(str(label), str(value))
-            j = box.findData(keep)
-            if j >= 0:
-                box.setCurrentIndex(j)
-            elif keep:
-                box.setCurrentText(keep)
-        finally:
-            box.blockSignals(previous)
+        self._populate_model_combo(pid, box, items, keep)
         self._say(pid, f"{len(items)} model{'s' if len(items) != 1 else ''} "
                        f"found on this server — pick one above.", C.TEXT_DIM)
 
@@ -3177,6 +3328,179 @@ class ProvidersOverlay(_HudOverlay):
         """)
         b.clicked.connect(slot)
         return b
+
+    def _provider_pills(self, slot: str, selected_sid: str) -> QHBoxLayout:
+        """Compact shortcuts for common, actually-enabled LLM services.
+
+        The full catalogue remains available in the selector below. The quick
+        row is only a second way to choose those same service IDs; it never
+        invents an adapter or bypasses the registry's enabled checks.
+        """
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+
+        services = {}
+        for provider_id, entry_id, entry, declaration in self._catalog(slot):
+            if entry.get("enabled") is False:
+                continue
+            label = " ".join(str(entry.get("label") or "").casefold().split())
+            services[label] = (
+                self._sid(provider_id, entry_id), entry, declaration
+            )
+
+        # Each shortcut is a real service ID from the selected slot's registry
+        # catalogue. No button invents an adapter or bypasses enabled checks.
+        featured_by_slot = {
+            "llm": (
+                # Auto is a model-selection mode on the real OpenRouter service.
+                ("Auto", "openrouter", "auto"),
+                ("OpenRouter", "openrouter", "manual"),
+                ("Ollama", "ollama", ""),
+                ("llama.cpp", "llama.cpp", ""),
+                ("LM Studio", "lm studio", ""),
+                ("OpenAI", "openai api", ""),
+                ("Anthropic", "anthropic — messages api", ""),
+                ("ChatGPT", "chatgpt — sign in with chatgpt", ""),
+            ),
+            "stt": (
+                ("Whisper Local", "whisper on this computer", ""),
+                ("Groq Whisper", "groq whisper", ""),
+                ("OpenAI Whisper", "openai whisper", ""),
+            ),
+            "tts": (
+                ("System Voice", "this computer's own voices", ""),
+                ("Piper", "piper (on this computer)", ""),
+                ("ElevenLabs", "elevenlabs", ""),
+                ("xKiro", "xkiro · voice catalogue", ""),
+            ),
+        }
+        featured = featured_by_slot.get(slot, ())
+        selected_model = ""
+        if slot == "llm" and selected_sid:
+            selected_model = str(
+                self._provider_values_snapshot(selected_sid).get("model") or ""
+            ).strip().casefold()
+
+        for label, service_label, model in featured:
+            service = services.get(service_label)
+            if not service:
+                continue
+            target_sid, entry, declaration = service
+            is_available = bool(declaration.get("_available", True))
+            if slot == "llm":
+                active = (
+                    selected_sid == target_sid
+                    and (
+                        selected_model == "auto"
+                        if model == "auto"
+                        else (
+                            selected_model != "auto"
+                            if model == "manual"
+                            else True
+                        )
+                    )
+                )
+            else:
+                active = selected_sid == target_sid
+            button = QPushButton(label)
+            # State is represented by the selected style; buttons are actions,
+            # not independent toggles that can leave several choices active.
+            button.setCheckable(False)
+            button.setFixedHeight(28)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            )
+            button.setFont(QFont(
+                "Segoe UI", 8,
+                QFont.Weight.DemiBold if active else QFont.Weight.Normal
+            ))
+            button.setCursor(
+                Qt.CursorShape.PointingHandCursor
+                if is_available else Qt.CursorShape.ArrowCursor
+            )
+            note = str(entry.get("note") or "").strip()
+            if not is_available:
+                install = str(declaration.get("install") or "").strip()
+                reason = (
+                    f"Not installed: {install}. Select this service in MORE SERVICES "
+                    "to see its installation option."
+                    if install else
+                    "This service is not available on this computer."
+                )
+                button.setToolTip(" · ".join(part for part in (note, reason) if part))
+                button.setEnabled(False)
+            elif note:
+                button.setToolTip(note)
+            button.setStyleSheet(f"""
+                QPushButton {{
+                    background: {C.PRI_GHO if active else 'rgba(255,255,255,8)'};
+                    color: {C.PRI if active else C.TEXT_MED};
+                    border: 1px solid {C.PRI_DIM if active else C.BORDER};
+                    border-radius: 12px;
+                    padding: 0 9px;
+                }}
+                QPushButton:hover {{
+                    border-color: {C.BORDER_B};
+                    color: {C.TEXT};
+                }}
+            """)
+            button.clicked.connect(
+                lambda _=False, target=target_sid, preset=model:
+                    self._quick_select_provider(
+                        slot, target,
+                        model=("" if preset == "manual" else preset)
+                        if preset else None,
+                    )
+            )
+            row.addWidget(button)
+
+        row.addStretch(1)
+        return row
+
+    def _quick_select_provider(
+        self, slot: str, service_id: str, *, model: str | None = None
+    ) -> None:
+        """Apply a quick-pick using the same save path as the service selector."""
+        self._remember_edits()
+        self._pipe[slot] = service_id
+        if service_id:
+            self._apply_entry(slot, service_id)
+            if model is not None:
+                from memory.config_manager import save_provider_config
+                save_provider_config(service_id, {"model": model})
+            self._fetch_models(service_id)
+        QTimer.singleShot(0, self._rebuild_body)
+
+    def _populate_model_combo(
+        self, pid: str, box: QComboBox, items: list, keep: str
+    ) -> None:
+        """Replace discovered models while preserving manual and Auto choices."""
+        previous = box.blockSignals(True)
+        try:
+            box.clear()
+            has_auto = any(str(value) == "auto" for value, _label in items)
+            if pid.endswith("@openrouter") and not has_auto:
+                box.addItem("Auto — best available free model", "auto")
+            for value, label in items:
+                box.addItem(str(label), str(value))
+            selected = box.findData(keep) if keep else -1
+            if selected >= 0:
+                box.setCurrentIndex(selected)
+            elif keep:
+                # Editable model fields deliberately allow custom model IDs.
+                box.setCurrentText(str(keep))
+            elif pid.endswith("@openrouter"):
+                # Auto is an explicit choice, not an invisible default. With
+                # no saved model, prefer the first actual model when available.
+                first_model = next(
+                    (i for i in range(box.count())
+                     if box.itemData(i) not in (None, "", "auto")),
+                    -1,
+                )
+                box.setCurrentIndex(first_model)
+        finally:
+            box.blockSignals(previous)
 
     # ── catalog ──────────────────────────────────────────────────────────────
     def _catalog(self, kind: str) -> list[tuple[str, str, dict, dict]]:
@@ -3362,8 +3686,19 @@ class ProvidersOverlay(_HudOverlay):
                 note = (note + " · needs install").strip(" ·")
             return f"{label}{'   —  ' + note if note else ''}"
 
-        box = self._service_combo(slot, ("— not set —", ""), fmt)
         sid = self._pipe.get(slot, "")
+        shortcut_titles = {
+            "stt": "QUICK HEARING SERVICES",
+            "llm": "QUICK THINKING SERVICES",
+            "tts": "QUICK SPEAKING SERVICES",
+        }
+        if slot in shortcut_titles:
+            lay.addWidget(self._label(
+                shortcut_titles[slot], 7, C.TEXT_DIM, bold=True
+            ))
+            lay.addLayout(self._provider_pills(slot, sid))
+            lay.addWidget(self._label("MORE SERVICES", 7, C.TEXT_DIM))
+        box = self._service_combo(slot, ("— not set —", ""), fmt)
         self._select(box, sid)
         box.currentIndexChanged.connect(
             lambda _i, s=slot, b=box: self._slot_changed(s, b))
@@ -3390,14 +3725,8 @@ class ProvidersOverlay(_HudOverlay):
 
     def _slot_changed(self, slot: str, box: QComboBox) -> None:
         sid = box.currentData() or ""
-        self._remember_edits()
-        self._pipe[slot] = sid
-        if sid:
-            # Applying the shortcut is the entire point of the catalog: pick
-            # Ollama and the address is already right.
-            self._apply_entry(slot, sid)
-            self._fetch_models(sid)
-        QTimer.singleShot(0, self._rebuild_body)
+        # Quick pills and the complete catalogue share one selection path.
+        self._quick_select_provider(slot, sid)
 
     def _fields_into(self, lay, slot: str, sid: str) -> None:
         from dataclasses import replace
@@ -3456,6 +3785,12 @@ class ProvidersOverlay(_HudOverlay):
             if f.key == "api_key" and entry.get("local") is False:
                 f = replace(f, required=True,
                             hint=f"Needed — create one in your {entry['label']} account")
+            if f.key == "model" and sid.endswith("@openrouter"):
+                f = replace(
+                    f,
+                    hint=("Choose Auto to select a confirmed free OpenRouter model, "
+                          "or choose/type a model ID yourself."),
+                )
             if f.key == "backend":
                 carried[f.key] = (self._line(
                     str(entry.get("values", {}).get("backend")
@@ -3468,8 +3803,9 @@ class ProvidersOverlay(_HudOverlay):
                 shown[f.key] = (w, f)
 
         for _key, (w, f) in shown.items():
+            field_label = "MODEL SELECTION" if f.key == "model" else f.label
             lay.addWidget(self._label(
-                f.label + ("" if f.required else "   (optional)"), 7, C.TEXT_DIM))
+                field_label + ("" if f.required else "   (optional)"), 7, C.TEXT_DIM))
             lay.addWidget(w)
             # A text box already shows its hint as placeholder text. Adding the
             # label as well printed every hint twice, which is how the panel
@@ -3496,9 +3832,25 @@ class ProvidersOverlay(_HudOverlay):
             brow.addWidget(self._btn(
                 ("⌃ LESS" if self._more.get(pid) else "⌄ MORE"),
                 lambda _=0, p=pid: self._toggle_more(p)))
-        if not decl.get("_available", True) and decl.get("install"):
-            brow.addWidget(self._btn(f"INSTALL {decl['install']}",
-                                     lambda _=0, p=pid: self._install(p), C.ACC2))
+        # Whisper is available as a provider because its hosted API backend
+        # needs only httpx. The local service has an extra optional runtime,
+        # faster-whisper, and must expose its installer independently of the
+        # provider-wide availability flag.
+        needs_install = not decl.get("_available", True)
+        install_package = str(decl.get("install") or "").strip()
+        if slot == "stt" and base == "whisper":
+            backend = str(
+                entry_values.get("backend") or stored.get("backend") or "local"
+            ).strip().casefold()
+            if backend == "local":
+                from importlib.util import find_spec
+                needs_install = needs_install or find_spec("faster_whisper") is None
+        if needs_install and install_package:
+            brow.addWidget(self._btn(
+                f"INSTALL {install_package}",
+                lambda _=0, p=pid: self._install(p),
+                C.ACC2,
+            ))
         brow.addStretch(1)
         holder = QWidget()
         holder.setStyleSheet("background: transparent; border: none;")
@@ -3527,19 +3879,34 @@ class ProvidersOverlay(_HudOverlay):
             choices = list(self._live_choices(pid, f.key) or f.choices)
             if not f.required:
                 w.addItem("— default —", "")
+            if f.key == "model" and pid.endswith("@openrouter"):
+                w.addItem("Auto — best available free model", "auto")
             for c in choices:
                 w.addItem(str(c), str(c))
             w.setEditable(f.key in ("base_url", "model", "voice_id"))
             if w.isEditable():
                 w.lineEdit().setStyleSheet(f"color: {C.TEXT}; background: transparent;")
+            if f.key == "model":
+                # Search the live catalogue by any part of the label while
+                # keeping free-form model IDs available in the same field.
+                w.setMaxVisibleItems(12)
+                w.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                completer = w.completer()
+                if completer is not None:
+                    completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+                    completer.setFilterMode(Qt.MatchFlag.MatchContains)
+                w.lineEdit().setPlaceholderText(
+                    "Search models or type a model ID"
+                )
             if value:
                 j = w.findData(str(value))
                 if j < 0:
                     w.addItem(str(value), str(value))
                     j = w.count() - 1
                 w.setCurrentIndex(j)
-                if w.isEditable():
-                    w.setCurrentText(str(value))
+            elif f.key == "model" and pid.endswith("@openrouter"):
+                # Leave Auto unselected until the person explicitly chooses it.
+                w.setCurrentIndex(-1)
             return w
         if f.kind == "bool":
             w = self._combo()
@@ -3680,21 +4047,56 @@ class ProvidersOverlay(_HudOverlay):
     def _update_footer(self) -> None:
         if self._mode != "pipeline":
             self._footer.setText(
-                "Gemini Live. Nothing on this panel changes the conversation.")
+                "GEMINI LIVE  ·  microphone, reasoning, actions and spoken replies "
+                "share one session.")
             return
-        missing = [name for slot, _n, name, _w in self._SLOTS
-                   if not self._pipe.get(slot)]
-        if "THINKING" in missing:
+
+        missing = {slot for slot, _n, _name, _what in self._SLOTS
+                   if not self._pipe.get(slot)}
+        if "llm" in missing:
             self._footer.setText(
-                "  ② THINKING is not set — MINDER stays idle until you choose an LLM.")
-        elif missing:
-            words = " and ".join(f"{m.lower()}" for m in missing)
-            self._footer.setText(
-                f"Only {words} is missing — it will run, but you will type "
-                f"instead of speak, or read instead of listen.")
+                "THINKING OFF  ·  Choose a language model before MINDER can answer "
+                "or perform actions.")
+            return
+
+        notices = []
+        if "stt" in missing:
+            notices.append(
+                "HEARING OFF: microphone commands are disabled; typed messages "
+                "still work."
+            )
+        if "tts" in missing:
+            notices.append(
+                "SPEAKING OFF: replies appear as text; no voice is produced."
+            )
+        if notices:
+            self._footer.setText("  ".join(notices))
         else:
+            # Identify the actual service behind each part of the conversation.
+            # "READY" alone is not enough to diagnose a setup that hears but
+            # does not understand or speak.
+            active = []
+            for slot, _number, name, _purpose in self._SLOTS:
+                provider_id = str(self._pipe.get(slot) or "").strip()
+                label = provider_id
+                if provider_id:
+                    try:
+                        declaration = self._registry.get_declaration(provider_id) or {}
+                        service = self._registry.catalog_entry(provider_id) or {}
+                        label = str(
+                            service.get("label")
+                            or declaration.get("label")
+                            or declaration.get("name")
+                            or provider_id
+                        )
+                    except Exception:
+                        pass
+                active.append(f"{name} · {label}")
             self._footer.setText(
-                "All three set. SAVE & APPLY reconnects; the conversation is kept.")
+                "CONFIGURED  ·  " + "  |  ".join(active)
+                + ". Actual HEARING/SPEAKING availability is checked when the "
+                  "session connects. SAVE & APPLY reconnects and keeps the conversation."
+            )
 
     # ── actions ──────────────────────────────────────────────────────────────
     def _live_choices(self, pid: str, key: str) -> tuple:
@@ -3712,8 +4114,19 @@ class ProvidersOverlay(_HudOverlay):
         stored = self._get_cfg(pid)
         for key, (w, _f) in self._edits.get(pid, {}).items():
             if isinstance(w, QComboBox):
-                value = (w.currentText().strip() if w.isEditable()
-                         else (w.currentData() or ""))
+                if w.isEditable():
+                    text = w.currentText().strip()
+                    index = w.currentIndex()
+                    # Editable combos support both catalogue labels with stable
+                    # data IDs and arbitrary model IDs typed by the user.
+                    if index >= 0 and text == w.itemText(index):
+                        value = w.itemData(index)
+                        if value is None:
+                            value = text
+                    else:
+                        value = text
+                else:
+                    value = w.currentData() or ""
             else:
                 value = w.text().strip()
             # A field nobody can see must never blank out a setting that has
@@ -3900,15 +4313,7 @@ class ProvidersOverlay(_HudOverlay):
             return
 
         keep = box.currentData() or box.currentText()
-        previous = box.blockSignals(True)
-        try:
-            box.clear()
-            for value, label in items:
-                box.addItem(str(label), str(value))
-            selected = box.findData(keep)
-            box.setCurrentIndex(selected if selected >= 0 else 0)
-        finally:
-            box.blockSignals(previous)
+        self._populate_model_combo(pid, box, items, keep)
         self._say(pid, f"  {len(items)} available — pick one above.", C.GREEN)
 
     def _install(self, pid: str) -> None:
@@ -4109,16 +4514,15 @@ class PluginSettingsOverlay(QWidget):
         root.setContentsMargins(22, 16, 22, 16)
         root.setSpacing(8)
 
-        root.addWidget(self._lbl("  PLUGIN SETTINGS", 12, True))
+        root.addWidget(self._lbl("  SKILL SETTINGS", 12, True))
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
         root.addWidget(sep)
 
         if not self._sections:
             root.addWidget(self._lbl(
-                "No configurable plugins are installed.\nDrop a plugin that needs "
-                "settings (like the 3D-printer suite) into the plugins folder and "
-                "it will show up here.", 9, color=C.TEXT_DIM))
+                "No installed skills need extra settings. Add a skill that declares "
+                "configuration fields and its controls will appear here.", 9, color=C.TEXT_DIM))
         else:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -4586,6 +4990,7 @@ class RemoteKeyOverlay(QWidget):
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
+    _audio_input_sig = pyqtSignal(bool)     # actual HEARING availability from the session
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
@@ -4633,8 +5038,10 @@ class MainWindow(QMainWindow):
         self.on_interrupt      = None   # callable: () -> None — stop MINDER mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
+        self.on_skills_change = None        # callable: () -> None — refresh declared skills
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
+        self.get_actions       = None   # callable: () -> list[dict], built-in abilities for the skills panel
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
         self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
         self.on_wake_manual    = None   # callable: () -> None — manual sleep/wake
@@ -4642,6 +5049,7 @@ class MainWindow(QMainWindow):
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self._muted            = False
+        self._audio_input_available = True
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
@@ -4872,6 +5280,7 @@ class MainWindow(QMainWindow):
 
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
+        self._audio_input_sig.connect(self._apply_audio_input_availability)
         self._content_sig.connect(self._show_content)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
@@ -5909,7 +6318,7 @@ class MainWindow(QMainWindow):
         mem_btn.clicked.connect(self._open_memory_panel)
         lay.addWidget(mem_btn)
 
-        plugin_btn = QPushButton("  PLUGINS")
+        plugin_btn = QPushButton("  SKILLS")
         plugin_btn.setFixedHeight(26)
         plugin_btn.setFont(QFont("Courier New", 7))
         plugin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -5917,7 +6326,7 @@ class MainWindow(QMainWindow):
         plugin_btn.clicked.connect(self._open_plugin_manager)
         lay.addWidget(plugin_btn)
 
-        settings_btn = QPushButton("  PLUGIN SETTINGS")
+        settings_btn = QPushButton("  SKILL SETTINGS")
         settings_btn.setFixedHeight(26)
         settings_btn.setFont(QFont("Courier New", 7))
         settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -6066,7 +6475,11 @@ class MainWindow(QMainWindow):
     def _build_input_row(self) -> QHBoxLayout:
         row = QHBoxLayout(); row.setSpacing(5)
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Type a command or question…")
+        self._input.setObjectName("minderCommandInput")
+        self._input.setPlaceholderText("Ask MINDER in your own words…")
+        self._input.setToolTip(
+            "Describe what you want to know or do. You do not need to know tool names."
+        )
         self._input.setFont(QFont("Courier New", 9))
         self._input.setFixedHeight(30)
         self._input.setStyleSheet(f"""
@@ -6083,6 +6496,7 @@ class MainWindow(QMainWindow):
         send.setFixedSize(30, 30)
         send.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
+        send.setToolTip("Send your request to MINDER")
         send.setStyleSheet(f"""
             QPushButton {{
                 background: {C.PANEL}; color: {C.PRI};
@@ -6887,6 +7301,13 @@ class MainWindow(QMainWindow):
                 border: 1px solid {C.BORDER}; border-radius: 12px;
                 text-align: left; padding: 0 8px; }}
             QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"""
+        if not self._audio_input_available:
+            self._wake_btn.setEnabled(False)
+            self._wake_btn.setText("  WAKE WORD: HEARING REQUIRED")
+            self._wake_btn.setStyleSheet(_off)
+            self._wake_sleep_btn.hide()
+            return
+
         self._wake_btn.setEnabled(True)
         if not st["ready"]:
             self._wake_btn.setText("⬇  WAKE WORD: DOWNLOAD")
@@ -6920,6 +7341,16 @@ class MainWindow(QMainWindow):
                 text-align: left; padding: 0 8px; }}
             QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"""
 
+        if not self._audio_input_available:
+            self._ptt_btn.setEnabled(False)
+            self._ptt_btn.setText("  PUSH-TO-TALK: HEARING REQUIRED")
+            self._ptt_btn.setStyleSheet(_off)
+            self._ptt_btn.setToolTip(
+                "Configure a working speech recogniser before using push-to-talk."
+            )
+            return
+
+        self._ptt_btn.setEnabled(True)
         ptt = get_push_to_talk_enabled()
         self._ptt_btn.setText(f"  PUSH-TO-TALK: {chord_label()}" if ptt
                               else "  PUSH-TO-TALK: OFF")
@@ -7267,8 +7698,10 @@ class MainWindow(QMainWindow):
 
     def _open_plugin_manager(self):
         plugins = self.get_plugins() if self.get_plugins else []
+        actions = self.get_actions() if self.get_actions else []
         cw = self.centralWidget()
-        ov = PluginManagerOverlay(plugins, parent=cw)
+        ov = PluginManagerOverlay(plugins, actions=actions, parent=cw)
+        ov.changed.connect(self._on_skills_changed)
         ov.adjustSize()
         ov.setGeometry(
             (cw.width()  - ov.width())  // 2,
@@ -7278,6 +7711,14 @@ class MainWindow(QMainWindow):
         ov.show()
         ov.raise_()
         self._plugin_manager_overlay = ov   # keep a reference so it isn't GC'd
+
+    def _on_skills_changed(self):
+        """Apply enabled/disabled skills to the current conversation safely."""
+        self._log.append_log(
+            "SYS: Skill updated — refreshing MINDER's available abilities."
+        )
+        if self.on_skills_change:
+            self.on_skills_change()
 
     def _open_plugin_settings(self):
         sections = self.get_plugin_settings() if self.get_plugin_settings else []
@@ -7335,6 +7776,11 @@ class MainWindow(QMainWindow):
 
     def _set_muted(self, muted: bool, note: str = ""):
         muted = bool(muted)
+        if not self._audio_input_available:
+            self._log.append_log(
+                "SYS: HEARING is unavailable; configure a working speech recogniser first."
+            )
+            return
         if muted == self._muted:
             return
         self._muted = muted
@@ -7347,7 +7793,66 @@ class MainWindow(QMainWindow):
             self._apply_state("LISTENING")
             self._log.append_log("SYS: Microphone active." + (f" {note}" if note else ""))
 
+    def _apply_audio_input_availability(self, available: bool) -> None:
+        """Update every voice-input control from the engine's real capability."""
+        self._audio_input_available = bool(available)
+        self._style_mute_btn()
+
+        # Do not leave voice controls looking actionable when this engine
+        # cannot accept microphone audio. Typed chat remains independent.
+        if hasattr(self, "_ptt_btn"):
+            self._ptt_btn.setEnabled(self._audio_input_available)
+            if self._audio_input_available:
+                self._refresh_talk_btns()
+            else:
+                self._ptt_btn.setText("  PUSH-TO-TALK: HEARING REQUIRED")
+                self._ptt_btn.setToolTip(
+                    "Configure a working speech recogniser before using push-to-talk."
+                )
+
+        if hasattr(self, "_wake_btn"):
+            self._wake_btn.setEnabled(self._audio_input_available)
+            if self._audio_input_available:
+                self._refresh_wake_btns()
+            else:
+                self._wake_btn.setText("  WAKE WORD: HEARING REQUIRED")
+                self._wake_btn.setToolTip(
+                    "Wake word can only listen for a phrase when speech recognition is configured."
+                )
+                self._wake_btn.setStyleSheet(
+                    f"QPushButton {{ background: transparent; color: {C.TEXT_DIM}; "
+                    f"border: 1px solid {C.BORDER}; border-radius: 12px; "
+                    f"text-align: left; padding: 0 8px; }}"
+                )
+                if hasattr(self, "_wake_sleep_btn"):
+                    self._wake_sleep_btn.hide()
+
+        if not self._audio_input_available and not self._muted:
+            self._apply_state("HEARING OFF")
+        elif self._audio_input_available and not self._muted:
+            self._apply_state("LISTENING")
+        elif self._muted:
+            self._apply_state("MUTED")
+
     def _style_mute_btn(self):
+        if not self._audio_input_available:
+            self._mute_btn.setEnabled(False)
+            self._mute_btn.setCursor(Qt.CursorShape.ArrowCursor)
+            self._mute_btn.setText("  HEARING UNAVAILABLE")
+            self._mute_btn.setToolTip(
+                "Configure a working speech-recognition provider in Model & Providers."
+            )
+            self._mute_btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: {C.PANEL2}; color: {C.TEXT_DIM};
+                    border: 1px solid {C.BORDER}; border-radius: 12px;
+                }}
+            """)
+            return
+
+        self._mute_btn.setEnabled(True)
+        self._mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mute_btn.setToolTip("Mute or unmute microphone input.")
         if self._muted:
             self._mute_btn.setText("  MICROPHONE MUTED")
             self._mute_btn.setStyleSheet(f"""
@@ -7368,11 +7873,28 @@ class MainWindow(QMainWindow):
 
     def _send(self):
         txt = self._input.text().strip()
-        if not txt: return
+        if not txt:
+            return
+        callback = self.on_text_command
+        if callback is None:
+            self._log.append_log(
+                "ERR: MINDER is not ready to receive messages. Your text was kept."
+            )
+            return
+        try:
+            # The callback only schedules the turn on asyncio's loop; it must
+            # return promptly. Calling it here lets us retain the draft when no
+            # session exists instead of clearing text that was never delivered.
+            accepted = callback(txt)
+        except Exception as exc:
+            self._log.append_log(
+                f"ERR: Could not send this message ({type(exc).__name__}). Your text was kept."
+            )
+            return
+        if accepted is False:
+            return
         self._input.clear()
         self._log.append_log(f"You: {txt}")
-        if self.on_text_command:
-            threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
     def _apply_state(self, state: str):
         self.hud.state    = state
@@ -7415,7 +7937,9 @@ class MainWindow(QMainWindow):
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
-        self._apply_state("LISTENING")
+        self._apply_state(
+            "LISTENING" if self._audio_input_available else "HEARING OFF"
+        )
         self._assistant_name = _read_full_config().get("assistant_name", "MINDER") or "MINDER"
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
         # A fresh provider-pipeline install has no LLM yet. Open its setup
@@ -7490,6 +8014,7 @@ class JarvisUI:
         _apply_ui_scale()
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
+        self._audio_input_available = True
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
         self._win.show()
@@ -7547,6 +8072,14 @@ class JarvisUI:
     def on_audio_device_change(self, cb):
         self._win.on_audio_device_change = cb
 
+    @property
+    def on_skills_change(self):
+        return self._win.on_skills_change
+
+    @on_skills_change.setter
+    def on_skills_change(self, cb):
+        self._win.on_skills_change = cb
+
     def show_confirm(self, title: str, detail: str) -> None:
         """Thread-safe: raise the irreversible-action gate. Called from action
         handlers running in executor threads, so it goes through a signal."""
@@ -7570,6 +8103,14 @@ class JarvisUI:
     @get_plugins.setter
     def get_plugins(self, cb):
         self._win.get_plugins = cb
+
+    @property
+    def get_actions(self):
+        return self._win.get_actions
+
+    @get_actions.setter
+    def get_actions(self, cb):
+        self._win.get_actions = cb
 
     @property
     def get_plugin_settings(self):
@@ -7649,7 +8190,14 @@ class JarvisUI:
         self._win.notify_phone_connected()
 
     def set_state(self, state: str):
+        if state == "LISTENING" and not self._audio_input_available:
+            state = "HEARING OFF"
         self._win._state_sig.emit(state)
+
+    def set_audio_input_available(self, available: bool) -> None:
+        """Thread-safe update from the engine's actual HEARING capability."""
+        self._audio_input_available = bool(available)
+        self._win._audio_input_sig.emit(self._audio_input_available)
 
     def write_log(self, text: str):
         self._win._log_sig.emit(text)

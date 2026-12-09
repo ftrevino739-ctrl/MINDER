@@ -62,6 +62,8 @@ from .base import DEFAULT_CAPS, FunctionCall, Msg
 # is close enough for a budget whose only job is to stay well inside a context
 # window.
 _DEFAULT_HISTORY_CHARS = 24_000
+_MAX_RESTORED_HISTORY_MESSAGES = 16
+_MAX_RESTORED_HISTORY_CHARS = 6_000
 
 # ── Finding the end of a turn ────────────────────────────────────────────────
 # Gemini Live decides this on the server: it hears the user stop and closes the
@@ -104,6 +106,10 @@ _VAD_ABSOLUTE_MIN = 0.006  # ...and never below this, so a silent room's own
 _MAX_TOOL_ROUNDS = 4
 
 
+async def _raise_warmup_error(exc: BaseException):
+    raise exc
+
+
 class PipelineEngine:
     """STT -> LLM -> TTS, wearing the Live session's interface."""
 
@@ -123,6 +129,7 @@ class PipelineEngine:
             "max_tools": llm_caps.get("max_tools"),
             "max_tool_chars": llm_caps.get("max_tool_chars"),
             "vision": bool(llm_caps.get("vision")),
+            "audio_in": stt is not None,
             "audio_out": tts is not None,
             # Manual UI/keyboard interruption cancels local generation and
             # playback, but incoming microphone speech is not detected
@@ -166,6 +173,16 @@ class PipelineEngine:
         # Something arrived while a generation was running and still needs an
         # answer once that one is finished.
         self._followup = False
+        # Serialize incoming turns so one answer cannot be preceded by a later
+        # user message in the provider's ordered conversation history.
+        self._turn_idle = asyncio.Event()
+        self._turn_idle.set()
+        # A shared event alone is not a mutex: several waiting submissions can
+        # wake in the same loop iteration and all believe they own the next turn.
+        # This lock preserves arrival order and lets exactly one submitter claim it.
+        self._turn_submit_lock = asyncio.Lock()
+        self._active_turn_start: Optional[int] = None
+        self._send_tasks: set[asyncio.Task] = set()
         self._mic: list[bytes] = []
         self._mic_bytes = 0
         self._mic_limit_reported = False
@@ -179,6 +196,10 @@ class PipelineEngine:
         self._vad_started = False
         # Per-turn stage timings, printed to the console when the turn ends.
         self._timing: dict = {}
+        # If the selected TTS fails, keep the written answer and show one clear
+        # notice for this user turn. Tool-result follow-ups belong to the same
+        # turn, so the warning must not repeat after every model round-trip.
+        self._tts_failed_this_turn = False
 
     # ── configuration ────────────────────────────────────────────────────────
     def _read_config(self, config) -> None:
@@ -218,6 +239,18 @@ class PipelineEngine:
                       f"({schema.payload_size(self._declarations):,} chars) — "
                       f"this model's budget.")
 
+    def update_config(self, config) -> None:
+        """Refresh prompt and tool declarations without replacing conversation history.
+
+        This must be called on the asyncio loop that owns this engine. The
+        generation already in flight keeps the tool schema it started with;
+        subsequent requests use the new declarations. This lets enabling or
+        disabling a skill take effect immediately in the local pipeline without
+        throwing away the conversation.
+        """
+        self._bind_loop()
+        self._read_config(config)
+
     def tool_names(self) -> list[str]:
         """What the model was actually offered. main.py uses this to decide what
         the assistant should be told it cannot do."""
@@ -229,6 +262,61 @@ class PipelineEngine:
         return out
 
     # ── history ──────────────────────────────────────────────────────────────
+    def restore_history(self, messages) -> int:
+        """Restore a small, text-only tail from this process after a reconnect.
+
+        Tool-call payloads, tool results, images and incomplete trailing user
+        turns are deliberately not replayed. Replaying an interrupted tool call
+        could repeat a desktop side effect; a short completed text exchange is
+        safer and still gives the model useful conversational context.
+        """
+        if self._history or self._gen is not None:
+            raise RuntimeError("history can only be restored into a fresh pipeline")
+
+        restored: list[dict[str, str]] = []
+        for item in messages or ():
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip().lower()
+            content = item.get("content")
+            if role not in {"user", "assistant"} or not isinstance(content, str):
+                continue
+            content = content.strip()
+            if not content:
+                continue
+            restored.append({"role": role, "content": content})
+
+        # Keep only unambiguous user/assistant pairs. Older runtimes could
+        # record two requests before one answer arrived; we cannot know which
+        # request that answer belongs to, so discard the whole ambiguous cluster.
+        completed: list[dict[str, str]] = []
+        pending_user = None
+        ambiguous = False
+        for item in restored:
+            if item["role"] == "user":
+                if pending_user is None and not ambiguous:
+                    pending_user = item
+                else:
+                    pending_user = None
+                    ambiguous = True
+            elif item["role"] == "assistant":
+                if pending_user is not None:
+                    completed.extend((pending_user, item))
+                pending_user = None
+                ambiguous = False
+        restored = completed[-_MAX_RESTORED_HISTORY_MESSAGES:]
+
+        total = sum(len(item["content"]) for item in restored)
+        while restored and total > _MAX_RESTORED_HISTORY_CHARS:
+            removed = restored.pop(0)
+            total -= len(removed["content"])
+            while restored and restored[0]["role"] != "user":
+                removed = restored.pop(0)
+                total -= len(removed["content"])
+
+        self._history = restored
+        return len(restored)
+
     def _messages(self) -> list[dict]:
         msgs = [{"role": "system", "content": self._system}] if self._system else []
         return msgs + self._trimmed()
@@ -401,73 +489,141 @@ class PipelineEngine:
         self._vad_quiet_ms = 0.0
         self._vad_started = False
 
-    async def send_client_content(self, *, turns, turn_complete: bool = True) -> None:
-        """A user turn: text, an image, or both. Starts a generation."""
+    async def send_client_content(
+        self, *, turns, turn_complete: bool = True,
+        heard_text: Optional[str] = None,
+    ) -> None:
+        """Queue a turn without interleaving it with an active assistant answer.
+
+        Chat APIs require an ordered message list. A second user message must
+        not enter history before the first answer and any tool round-trips end.
+        """
         if self._closed:
-            return
+            raise RuntimeError("conversation session closed before the turn could start")
         parts = (turns or {}).get("parts") if isinstance(turns, dict) else None
         content = self._to_content(parts or [])
         if content in ("", []):
             return
 
-        # NOT emitted as "what the user said" — see `heard_speech`.
-        #
-        # `send_client_content` is how main.py injects everything: a system
-        # alert about GPU load, a captured screenshot, the morning briefing, a
-        # proactive check-in. All of them are `role: user`, because that is the
-        # only way to put text into a conversation.
-        #
-        # Emitting an input transcript for each of them put them in the activity
-        # log as though the person had said them. A real one read:
-        #
-        #     You: heyyy open whatsapp [SYSTEM_ALERT] GPU load is at 96%. ...
-        #
-        # Gemini Live does not do that: its `input_transcription` reports what
-        # the MICROPHONE heard and nothing else, so injected text never appears
-        # there. The engine matches it — the transcript is emitted where speech
-        # is actually recognised, in `flush_microphone`.
-        self._history.append({"role": "user", "content": content})
-        self._done_calls.clear()
-        self._rounds = 0
-        self._queue_generation()
+        # Serialise all submitters, not just their event wait. An Event wakes
+        # every waiter at once; without this lock they can all append a user
+        # message before the first generation gets a chance to claim the turn.
+        async with self._turn_submit_lock:
+            await self._turn_idle.wait()
+            if self._closed:
+                raise RuntimeError("conversation session closed before the queued turn could start")
+            self._turn_idle.clear()
+            self._active_turn_start = len(self._history)
+            self._history.append({"role": "user", "content": content})
+            if heard_text:
+                # Only actual microphone or typed input is surfaced as "You:".
+                # System alerts, screenshots and proactive messages remain internal.
+                await self._emit(Msg.heard(str(heard_text)))
+
+            self._tts_failed_this_turn = False
+            self._done_calls.clear()
+            self._rounds = 0
+            self._queue_generation()
+
+    async def send_text(self, text: str) -> None:
+        """Submit typed text through the same ordered transcript path as speech."""
+        message = str(text or "").strip()
+        if not message:
+            return
+        await self.send_client_content(
+            turns={"role": "user", "parts": [{"text": message}]},
+            heard_text=message,
+        )
+
+    def _schedule_client_content(self, *, turns, heard_text: Optional[str] = None) -> None:
+        """Schedule recognised speech without blocking the microphone pump."""
+        task = asyncio.create_task(
+            self.send_client_content(turns=turns, heard_text=heard_text)
+        )
+        self._send_tasks.add(task)
+
+        def finished(done):
+            self._send_tasks.discard(done)
+            if done.cancelled():
+                return
+            try:
+                done.result()
+            except Exception as exc:
+                self._report("queued conversation input", self._llm, exc)
+
+        task.add_done_callback(finished)
 
     async def send_tool_response(self, *, function_responses) -> None:
         """Tool results. Returns immediately — see the module docstring."""
         if self._closed:
             return
         self._bind_loop()
-        started = self._timing.get("tool_at")
-        if started:
-            self._tick("tools", time.monotonic() - started)
-            self._timing["tool_names"] = ", ".join(
-                sorted(set(self._awaiting.values()))) or ""
-        interrupted_flags: list[bool] = []
+        accepted_names: list[str] = []
+        accepted = 0
         for fr in function_responses or []:
-            call_id = str(getattr(fr, "id", "") or "")
-            name = str(getattr(fr, "name", "") or self._awaiting.get(call_id, ""))
+            call_id = str(getattr(fr, "id", "") or "").strip()
+            supplied_name = str(getattr(fr, "name", "") or "").strip()
             payload = getattr(fr, "response", None)
             if isinstance(payload, dict) and "result" in payload:
                 payload = payload["result"]
-            was_interrupted = bool(call_id and call_id in self._interrupted_tool_ids)
-            if was_interrupted:
+
+            if not call_id:
+                self._log(
+                    "SYS: Ignored a tool result without its call ID; "
+                    "it cannot be matched safely to an active request."
+                )
+                continue
+
+            if call_id in self._interrupted_tool_ids:
                 self._interrupted_tool_ids.discard(call_id)
-            interrupted_flags.append(was_interrupted)
-            sig = getattr(self, "_pending_sigs", {}).pop(call_id, "")
-            if sig and not was_interrupted:
+                self._pending_sigs.pop(call_id, None)
+                self._log(
+                    f"SYS: {supplied_name or 'A tool'} finished after its turn was "
+                    "interrupted; the late result was not attached to a later "
+                    "conversation turn."
+                )
+                continue
+
+            # Only accept a result for a call this engine actually issued and
+            # is still waiting for. Unknown, duplicate and stale IDs must not
+            # become orphan tool messages or wake a fresh model generation.
+            name = self._awaiting.get(call_id)
+            if name is None:
+                self._log(
+                    f"SYS: Ignored an untracked or duplicate tool result "
+                    f"({call_id[:48]}); no active call is waiting for it."
+                )
+                continue
+
+            if supplied_name and supplied_name != name:
+                self._log(
+                    f"SYS: Tool result name mismatch for {call_id[:48]}; "
+                    f"kept the original call name '{name}'."
+                )
+
+            sig = self._pending_sigs.pop(call_id, "")
+            if sig:
                 self._done_calls[sig] = _stringify(payload)
             self._history.append({
                 "role": "tool",
-                "tool_call_id": call_id or name,
+                "tool_call_id": call_id,
                 "name": name,
                 "content": _stringify(payload),
             })
             self._awaiting.pop(call_id, None)
+            accepted += 1
+            accepted_names.append(name)
 
-        # Only ask the model again once every active call it made has an answer.
-        # A batch containing only late responses for the interrupted turn is
-        # recorded in history but must not revive that answer.
-        all_results_were_interrupted = bool(interrupted_flags) and all(interrupted_flags)
-        if not self._awaiting and not all_results_were_interrupted:
+        if accepted:
+            started = self._timing.get("tool_at")
+            if started:
+                self._tick("tools", time.monotonic() - started)
+                self._timing["tool_names"] = ", ".join(sorted(set(accepted_names)))
+
+        # Continue only when this batch actually completed one or more calls
+        # owned by the current turn, and every call in that turn has a result.
+        # Late, unknown, missing-ID and duplicate responses are inert.
+        if accepted and not self._awaiting:
             self._start_generation()
 
     async def receive(self) -> AsyncIterator[Msg]:
@@ -485,31 +641,79 @@ class PipelineEngine:
         return loop
 
     async def close(self) -> None:
+        """Stop the current generation and release the receive iterator."""
         self._bind_loop()
         self._closed = True
+        self._turn_idle.set()
+        for task in tuple(self._send_tasks):
+            task.cancel()
         if self._gen and not self._gen.done():
             self._gen.cancel()
         await self._queue.put(None)
 
     async def warmup(self) -> None:
-        """Get every part ready before the user speaks.
+        """Prepare HEARING and SPEAKING before the first conversation turn.
 
-        Measured on the speech model: without this the FIRST thing anybody says
-        is answered after 8.9 seconds and everything after it after 1.2. The
-        eight seconds are a one-off cost of bringing the recogniser up, and the
-        worst possible moment to spend them is the first sentence — a person who
-        waits that long assumes it is broken and says it again, which produces
-        two overlapping turns.
+        Providers are warmed concurrently because speech recognition and speech
+        synthesis do not depend on each other. Explicit failure removes only the
+        affected runtime capability; typed conversation and the other audio part
+        remain available.
         """
-        # Both ends, concurrently: the speech model and the voice each have a
-        # one-off cost, and they do not need each other.
-        jobs = []
-        for part in (self._stt, self._tts):
-            warm = getattr(part, "warmup", None)
-            if warm is not None:
-                jobs.append(warm(self._log))
-        if jobs:
-            await asyncio.gather(*jobs, return_exceptions=True)
+        parts = (
+            ("stt", "HEARING", self._stt),
+            ("tts", "SPEAKING", self._tts),
+        )
+
+        async def prepare_one(slot: str, label: str, part):
+            warm = getattr(part, "warmup", None) if part is not None else None
+            if not callable(warm):
+                return None
+            try:
+                return await warm(self._log)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                return exc
+
+        results = await asyncio.gather(
+            *(prepare_one(slot, label, part) for slot, label, part in parts),
+            return_exceptions=True,
+        )
+        for (slot, label, part), result in zip(parts, results):
+            if part is None or not callable(getattr(part, "warmup", None)):
+                continue
+
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            failure = isinstance(result, BaseException) or result is False
+            if not failure:
+                continue
+
+            if slot == "stt":
+                self.caps["audio_in"] = False
+                # Do not later transcribe audio buffered while the recogniser
+                # was still loading or after its warm-up failed.
+                self._mic.clear()
+                self._mic_bytes = 0
+                self._mic_limit_reported = False
+                self._reset_vad()
+            else:
+                self.caps["audio_out"] = False
+
+            if isinstance(result, BaseException):
+                self._report(f"{label} warm-up", part, result)
+
+            detail = (
+                "Typed requests still work; microphone capture is disabled. "
+                "Check HEARING and run TEST."
+                if slot == "stt"
+                else "Written replies remain available. Check SPEAKING and run TEST."
+            )
+            reason = (
+                f" ({type(result).__name__}: {str(result)[:120]})"
+                if isinstance(result, BaseException) else ""
+            )
+            self._log(f"ERR: {label} is not ready{reason}. {detail}")
 
     # ── interruption ─────────────────────────────────────────────────────────
     def interrupt(self) -> None:
@@ -538,49 +742,71 @@ class PipelineEngine:
                 # The owning loop may have started shutting down.
                 return
 
+    def _finish_interrupted_turn(self) -> None:
+        """Close an interrupted request before allowing the next one to start."""
+        if self._active_turn_start is not None and not self._closed:
+            note = "The previous assistant turn was interrupted before it completed."
+            self._history.append({"role": "assistant", "content": note})
+            self._active_turn_start = None
+        self._turn_idle.set()
+
     def _interrupt_on_loop(self) -> None:
         """Cancel provider work and close the current UI turn on its loop."""
         if self._closed:
             return
-        if self._gen and not self._gen.done():
+        active = bool(self._gen and not self._gen.done())
+        if active:
             self._gen.cancel()
-        # Tools already dispatched are not force-killed, but their eventual
-        # responses must not restart the assistant turn the user stopped.
+        # Tools already dispatched are not force-killed. Their late results are
+        # logged but excluded from a later turn's chat history.
         self._interrupted_tool_ids.update(self._awaiting)
-        # Detach the stopped turn from future tool responses. Their IDs remain
-        # marked so late results can be logged without mutating a newer turn.
         self._awaiting.clear()
-        # Do not restart a queued system injection after the user interrupts.
         self._followup = False
+        if not active:
+            self._finish_interrupted_turn()
         self._queue.put_nowait(Msg.turn_end())
 
     # ── generation ───────────────────────────────────────────────────────────
     def _queue_generation(self) -> None:
-        """Answer this, after whatever is already being answered.
-
-        The first version cancelled the generation in flight. That is right for
-        a person talking over the assistant — and `interrupt()` is what does
-        that — but `send_client_content` is ALSO how a background monitor drops
-        a GPU alert into the conversation, and it fired while the assistant was
-        halfway through answering something else. The answer in progress was
-        cancelled and replaced by a reply about the graphics card.
-
-        Nothing that arrives this way is urgent enough to destroy an answer the
-        user is waiting for. It waits its turn.
-        """
+        """Start the next request after the preceding task has fully yielded."""
         self._bind_loop()
-        if self._gen and not self._gen.done():
-            self._followup = True
-            return
-        self._gen = asyncio.create_task(self._generate())
+        self._turn_idle.clear()
+        self._start_generation()
 
     def _start_generation(self) -> None:
-        """Generate now, replacing anything running. Only used where the
-        conversation genuinely moved on — a tool result completing the turn."""
+        """Continue after tool results without cancelling the call-emitting task."""
         self._bind_loop()
-        if self._gen and not self._gen.done():
-            self._gen.cancel()
-        self._gen = asyncio.create_task(self._generate())
+        previous = self._gen
+        current = asyncio.current_task()
+        self._turn_idle.clear()
+
+        if previous and not previous.done() and previous is not current:
+            # A fast tool can return before the task that emitted Msg.calls has
+            # quite returned. Wait for that task to finish naturally; cancelling
+            # it here would look exactly like a user interrupt and poison the
+            # conversation with an interruption marker.
+            self._gen = asyncio.create_task(self._generate_after(previous))
+        else:
+            self._gen = asyncio.create_task(self._generate())
+
+    async def _generate_after(self, previous: asyncio.Task) -> None:
+        """Wait for the previous task to yield, then run the queued generation."""
+        try:
+            await previous
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            # Cancellation of the previous turn (for example, the user pressing
+            # stop) is a boundary the queued request may safely follow. A cancel
+            # directed at this waiting task means the queued request itself was
+            # interrupted and must not be run.
+            if current is not None and current.cancelling():
+                if not self._closed:
+                    self._finish_interrupted_turn()
+                else:
+                    self._turn_idle.set()
+                raise
+        if not self._closed:
+            await self._generate()
 
     async def _generate(self) -> None:
         said: list[str] = []
@@ -711,9 +937,14 @@ class PipelineEngine:
                 # if it were the whole reply.
                 return
 
+            if not text:
+                text = "I couldn't produce a response for that request. Please try again."
+                await self._emit(Msg.said(text))
+                await self._speak(text)
+
             self._tick("llm", time.monotonic() - t0, first_word, text)
-            if text:
-                self._history.append({"role": "assistant", "content": text})
+            self._history.append({"role": "assistant", "content": text})
+            self._active_turn_start = None
 
             self._log(f"SYS: replied in {time.monotonic() - t0:.1f}s")
             self._print_timing()
@@ -722,19 +953,34 @@ class PipelineEngine:
                 # Something was injected while this answer was being produced.
                 self._followup = False
                 self._gen = asyncio.create_task(self._generate())
+            else:
+                self._turn_idle.set()
 
         except asyncio.CancelledError:
+            if not self._closed:
+                self._finish_interrupted_turn()
+            else:
+                self._turn_idle.set()
             raise
         except Exception as e:
             # A failed generation must still end the turn. Without this the UI
             # sits in THINKING for ever and the stall watchdog reconnects an
             # engine whose only problem was one bad request.
             self._report("the language model", self._llm, e)
-            await self._emit(Msg.said(_failure_line("the language model", e)))
+            failure = _failure_line("the language model", e)
+            if self._active_turn_start is not None:
+                self._history.append({"role": "assistant", "content": failure})
+                self._active_turn_start = None
+            await self._emit(Msg.said(failure))
             await self._emit(Msg.turn_end())
+            self._turn_idle.set()
 
     async def _speak(self, text: str) -> None:
-        if self._tts is None:
+        if (
+            self._tts is None
+            or self._tts_failed_this_turn
+            or not self.caps.get("audio_out", False)
+        ):
             return
         text = _speakable(text)
         if not text.strip():
@@ -744,6 +990,7 @@ class PipelineEngine:
         t0 = time.monotonic()
         first = None
         total = 0
+        produced_audio = False
         # The language the user was heard speaking, handed to a voice that has
         # one per language. A voice that does not take the argument never sees
         # it — this is the only place that knows both halves.
@@ -754,10 +1001,15 @@ class PipelineEngine:
         try:
             async for pcm in self._tts.speak(text, **kwargs):
                 if pcm:
+                    produced_audio = True
                     if first is None:
                         first = time.monotonic() - t0
                     total += len(pcm)
                     await self._emit(Msg.audio(pcm))
+            if not produced_audio:
+                raise RuntimeError(
+                    "the selected speech provider returned no audio for this reply"
+                )
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -765,7 +1017,17 @@ class PipelineEngine:
             # in a way that cost real time: with a broken voice the assistant
             # reported "I could not reach the model", which sent the search to
             # the language model — the one part that was working.
+            self._tts_failed_this_turn = True
             self._report("the voice", self._tts, e)
+            # Keep the assistant's actual answer intact. A diagnostic sentence
+            # in Msg.said used to be concatenated onto that answer, producing
+            # output such as "Hello.I couldn't speak this reply..." and making
+            # the model appear confused. The provider error and repair hint
+            # belong in the status log, not in the conversation transcript.
+            self._log(
+                "SYS: SPEAKING failed; the written reply is still available. "
+                "Check ENGINE & PROVIDERS under SPEAKING and run TEST."
+            )
             return
 
         # Accumulated rather than assigned: a turn that calls a tool speaks
@@ -902,7 +1164,11 @@ class PipelineEngine:
         the engine should not be the thing guessing when someone stopped
         talking.
         """
-        if self._stt is None or not self._mic:
+        if (
+            self._stt is None
+            or not self.caps.get("audio_in", False)
+            or not self._mic
+        ):
             return ""
         pcm, self._mic, self._mic_bytes = b"".join(self._mic), [], 0
         self._mic_limit_reported = False
@@ -917,16 +1183,24 @@ class PipelineEngine:
             return ""
         self._timing["stt"] = time.monotonic() - t0
         if text:
-            # THIS is what the user said, and the only thing that should reach
-            # the activity log as "You:". Emitted here rather than in
-            # `send_client_content`, which is also how the app injects system
-            # alerts and screenshots — see the comment there.
-            #
-            # It also clears main.py's stall watchdog immediately, so a local
-            # model taking its time never looks like a dead connection.
-            await self._emit(Msg.heard(text))
-            await self.send_client_content(
-                turns={"role": "user", "parts": [{"text": text}]})
+            # Keep the microphone pump responsive while this input waits behind
+            # an active answer. Its transcript is emitted when the turn starts.
+            self._schedule_client_content(
+                turns={"role": "user", "parts": [{"text": text}]},
+                heard_text=text,
+            )
+        elif self._timing.get("heard_s", 0.0) >= 0.25:
+            # A long enough recording reached recognition but produced no words.
+            # Silence is not a user request, so do not ask the LLM to guess. Give
+            # the person a concrete diagnostic instead of leaving the HUD silent.
+            try:
+                self._log(
+                    "SYS: I couldn't recognise any words in that recording. "
+                    "Check the microphone level/device, speak closer, or try "
+                    "holding push-to-talk until you finish."
+                )
+            except Exception:
+                pass
         return text
 
 

@@ -269,5 +269,20 @@ def missing_fields(provider_id: str, cfg: dict) -> list[str]:
     # spending a round trip on a 401 each time.
     if (catalog_entry(provider_id).get("local") is False
             and not str(cfg.get("api_key", "")).strip()):
-        out.append("API key")
+        # Some services deliberately share an account credential across their
+        # LLM and TTS adapters. Honour that declared fallback here as well as
+        # in the provider factory; otherwise startup rejects a configuration
+        # that the selected provider itself knows how to use.
+        shared_from = str(decl.get("shared_api_key_from") or "").strip()
+        shared_key = ""
+        if shared_from:
+            try:
+                from memory.config_manager import get_provider_config
+                shared_key = str(
+                    get_provider_config(shared_from).get("api_key") or ""
+                ).strip()
+            except Exception:
+                shared_key = ""
+        if not shared_key:
+            out.append("API key")
     return out

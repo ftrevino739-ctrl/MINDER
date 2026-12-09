@@ -223,6 +223,7 @@ class PiperTTS:
         # naming the wrong one is a report that misleads.
         self.last_voice = ""
         self._log = cfg.get("log") or (lambda m: None)
+        self._last_fallback_language = ""
         self._scan: list = []
         self._scan_at = 0.0
 
@@ -277,6 +278,13 @@ class PiperTTS:
         for name in self._scan:
             if language_of(name) == code:
                 return name
+        if self._last_fallback_language != code:
+            self._last_fallback_language = code
+            self._log(
+                f"SYS: no Piper voice for language '{code}' is downloaded; "
+                f"using the selected voice '{self.voice}'. Download a matching "
+                "voice in ENGINE & PROVIDERS → SPEAKING to hear that language naturally."
+            )
         return self.voice
 
     async def warmup(self, log=None) -> None:
@@ -301,7 +309,8 @@ class PiperTTS:
         if log:
             self._log = log
         if not self.voice:
-            return
+            self._log("ERR: no Piper voice is selected; choose a voice under SPEAKING.")
+            return False
         try:
             t0 = time.monotonic()
             await asyncio.to_thread(download, self.voice, self._log)
@@ -312,8 +321,11 @@ class PiperTTS:
             await asyncio.to_thread(self._synth, model, "ok")
             self._log(f"SYS: voice ready in {time.monotonic() - t0:.1f}s "
                       f"({self.voice}, {rate} Hz)")
+            return True
         except Exception as e:
-            self._log(f"SYS: voice not ready - {type(e).__name__}: {str(e)[:100]}")
+            self._log(f"ERR: voice not ready - {type(e).__name__}: {str(e)[:160]}")
+            return False
+
 
     # -- the contract -------------------------------------------------------
     async def speak(self, text: str, voice: str = "",
@@ -482,12 +494,18 @@ def available() -> bool:
 
 
 def choices_for(field_key: str) -> tuple:
-    """The voice list for the panel. Downloaded ones first so the useful
-    entries are at the top rather than buried in a hundred and fifty."""
+    """Return cached choices only; never perform network I/O on the Qt thread.
+
+    The panel calls this while constructing a widget. prefetch() obtains the
+    public voice catalogue in a worker and emits the redraw signal when it
+    arrives. Until then, the selector shows voices already on disk and the
+    saved choice; a later rebuild adds the full catalogue.
+    """
     if field_key != "voice":
         return ()
     here = installed()
-    cat = catalog()
+    with _catalog_lock:
+        cat = dict(_catalog or {})
     if not cat:
         return tuple(here)
     rest = [v for v in sorted(cat) if v not in here]

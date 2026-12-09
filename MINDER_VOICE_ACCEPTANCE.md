@@ -13,6 +13,12 @@ This checklist validates the real microphone → STT → selected LLM → TTS �
 4. Open **AUDIO DEVICES**. Select the intended microphone and speakers by their displayed names. Run the microphone-level check, then the speaker test. The speaker test is user-confirmed; keep the volume low initially.
 5. Keep wake-word detection disabled. The bundled wake-word model still recognises “Hey Jarvis”, not “Hey MINDER”.
 
+### Spanish voice selection
+
+- With hosted **Whisper-1** or **Groq Whisper Large V3/Turbo**, MINDER requests language metadata and normalises labels such as “Spanish” to the `es` code used by Piper.
+- Some newer JSON-only transcription models do not return a language label. For those, set the STT **Language** field to `es` (or the right ISO 639-1 code) instead of leaving it blank.
+- Piper can switch only to a matching voice already downloaded on the computer. Download a Spanish Piper voice under SPEAKING before the test; otherwise MINDER uses the selected fallback voice and reports that choice in the activity log.
+
 ## End-to-end test
 
 1. Use push-to-talk (PTT) with the configured shortcut. Say: **“MINDER, responde solamente: prueba de voz completada.”**
@@ -34,6 +40,7 @@ This checklist validates the real microphone → STT → selected LLM → TTS �
 | Observation | Likely layer to inspect |
 | --- | --- |
 | Microphone level never moves | Windows microphone permission, selected input device, mute switch, or audio transport |
+| Activity log reports `Microphone input overflow` | The audio driver dropped capture samples before STT; check the selected input device/driver and close CPU-heavy applications. Do not treat this as an LLM failure. |
 | Level moves but transcript is empty/wrong | STT provider, language setting, model availability, microphone gain or noise |
 | Transcript is correct but no answer arrives | LLM provider test, model ID, endpoint, quota or network |
 | Answer appears but no speech is heard | TTS provider/voice, selected output device, Windows volume or audio transport |

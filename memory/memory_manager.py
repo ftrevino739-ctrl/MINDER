@@ -1,7 +1,7 @@
 import json
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 from threading import RLock
 from pathlib import Path
 import os
@@ -185,7 +185,12 @@ def _recursive_update(target: dict, updates: dict) -> bool:
                 changed = True
         else:
             new_val  = _truncate_value(str(value["value"] if isinstance(value, dict) else value))
-            entry    = {"value": new_val, "updated": datetime.now().strftime("%Y-%m-%d")}
+            now = datetime.now(timezone.utc)
+            entry = {
+                "value": new_val,
+                "updated": now.strftime("%Y-%m-%d"),
+                "updated_at": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
+            }
             existing = target.get(key, {})
             if not isinstance(existing, dict) or existing.get("value") != new_val:
                 target[key] = entry
@@ -430,29 +435,48 @@ def search_memory(query: str, limit: int = 8) -> str:
     except (TypeError, ValueError, OverflowError):
         result_limit = 8
 
-    rows: list[tuple[int, str, str, str]] = []
+    rows: list[tuple[int, str, str, str, str]] = []
     for cat, items in memory.items():
         if not isinstance(items, dict):
-            continue                     # skip 'sessions', which is a list
+            continue                     # session summaries are indexed separately below
         for key, entry in items.items():
             val = _entry_value(entry)
             if not val:
                 continue
             score = _score(words, cat, key, val) if words else 1
             if score > 0:
-                rows.append((score, cat, key, val))
+                updated = (entry.get("updated", "") if isinstance(entry, dict) else "")
+                rows.append((score, updated, cat, key, val))
+
+    # Session summaries are a separate, short-lived context layer. Index them
+    # for on-demand recall without mixing them into persistent personal facts.
+    sessions = memory.get("sessions", [])
+    if isinstance(sessions, list):
+        for index, entry in enumerate(sessions):
+            if not isinstance(entry, dict):
+                continue
+            summary = str(entry.get("summary", "") or "").strip()
+            if not summary:
+                continue
+            date = str(entry.get("date", "") or "")
+            key = f"session {date or index + 1}"
+            score = _score(words, "sessions", key, summary) if words else 1
+            if score > 0:
+                rows.append((score, date, "session summaries", key, summary))
 
     if not rows:
         return (f"Nothing stored about '{query_text}'." if query_text
-                else "I have not stored anything about this person yet.")
+                else "I have not stored anything about this person or recent sessions yet.")
 
-    rows.sort(key=lambda row: (-row[0], row[2].casefold()))
+    # Relevance remains primary; the saved date is disclosed, not treated as proof of current truth.
+    rows.sort(key=lambda row: (row[1], row[3].casefold()), reverse=True)
+    rows.sort(key=lambda row: row[0], reverse=True)
     lines = [
-        f"{cat}/{_pretty(key)}: {val}"
-        for _score_value, cat, key, val in rows[:result_limit]
+        f'{cat}/{_pretty(key)} [saved/edited {updated or "date unknown"}]: {val}'
+        for _score_value, updated, cat, key, val in rows[:result_limit]
     ]
-    head = (f"Stored facts matching '{query_text}':" if query_text
-            else "Everything currently stored:")
+    head = (f"Stored facts and session notes matching '{query_text}':" if query_text
+            else "Stored facts and recent session notes:")
     more = (f"\n(+{len(rows) - len(lines)} more — search with a narrower keyword)"
             if len(rows) > len(lines) else "")
     return head + "\n" + "\n".join(lines) + more
@@ -474,23 +498,37 @@ def all_entries_for_ui() -> list[dict]:
                 "key":      key,
                 "value":    val,
                 "updated":  (entry.get("updated", "") if isinstance(entry, dict) else ""),
+                "updated_at": (entry.get("updated_at", "") if isinstance(entry, dict) else ""),
             })
     rows.sort(key=lambda r: (r["updated"] or "0000-00-00"), reverse=True)
     return rows
 
 def remember(key: str, value: str, category: str = "notes") -> str:
     valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
+    category = str(category or "notes").strip().lower()
+    key = str(key or "").strip()
     if category not in valid:
-        category = "notes"
+        return "Not saved: invalid memory category."
+    if (not key or len(key) > 80
+            or not re.fullmatch(r"[\w -]+", key, flags=re.UNICODE)):
+        return "Not saved: memory key is empty or invalid."
+    if not isinstance(value, str) or not value.strip():
+        return "Not saved: memory value is empty."
+    value = value.strip()
     update_memory({category: {key: {"value": value}}})
     return f"Remembered: {category}/{key} = {value}"
 
 
 def forget(key: str, category: str = "notes") -> str:
+    valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
+    category = str(category or "notes").strip().lower()
+    key = str(key or "").strip()
+    if category not in valid or not key:
+        return "Not forgotten: invalid memory category or key."
     with _lock:
         memory = load_memory()
         cat = memory.get(category, {})
-        if key in cat:
+        if isinstance(cat, dict) and key in cat:
             del cat[key]
             memory[category] = cat
             save_memory(memory)

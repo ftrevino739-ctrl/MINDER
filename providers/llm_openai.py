@@ -259,22 +259,51 @@ def _is_free_model(row: dict) -> bool:
     return str(row.get("id") or "").casefold().endswith(":free")
 
 
+def _openrouter_tool_support(row: dict) -> tuple[bool, str]:
+    """Whether OpenRouter explicitly advertises the complete native tool API."""
+    supported = row.get("supported_parameters")
+    if not isinstance(supported, (list, tuple, set)):
+        return False, "OpenRouter did not report the model's supported parameters."
+
+    parameters = {str(item).strip() for item in supported if str(item).strip()}
+    missing = sorted({"tools", "tool_choice"} - parameters)
+    if missing:
+        return False, (
+            "OpenRouter does not advertise native tool calling "
+            f"(missing {', '.join(missing)})."
+        )
+    return True, ""
+
+
 def _choose_openrouter_free_model(rows: list[dict]) -> str:
+    """Choose only a confirmed-free model that supports this app's tool payload.
+
+    MINDER is an operator, not just a chat window. Falling back to a free model
+    without native tools makes ordinary conversation appear healthy while every
+    desktop action silently becomes impossible. Refuse that downgrade instead.
+    """
     free = [row for row in rows if _is_free_model(row)]
     if not free:
-        raise RuntimeError("OpenRouter returned no confirmed free models. Choose a model manually.")
+        raise RuntimeError(
+            "OpenRouter returned no confirmed free models. Choose a model manually."
+        )
 
-    def rank(row: dict) -> tuple[int, int, str]:
-        params = set(row.get("supported_parameters") or ())
-        tool_support = int(bool({"tools", "tool_choice"} & params))
+    capable = [row for row in free if _openrouter_tool_support(row)[0]]
+    if not capable:
+        raise RuntimeError(
+            "OpenRouter has free models, but none advertise native tool calling "
+            "(tools and tool_choice). Choose a model marked TOOLS or another "
+            "provider; this model could only chat, not operate MINDER."
+        )
+
+    def rank(row: dict) -> tuple[int, str]:
         try:
             context = int(row.get("context_length") or 0)
         except (TypeError, ValueError):
             context = 0
-        return tool_support, context, str(row.get("id") or "").casefold()
+        return context, str(row.get("id") or "").casefold()
 
-    capable = [row for row in free if {"tools", "tool_choice"} & set(row.get("supported_parameters") or ())]
-    return str(max(capable or free, key=rank).get("id") or "")
+    return str(max(capable, key=rank).get("id") or "")
 
 
 def _normalise(url: str) -> str:
@@ -709,11 +738,22 @@ class OpenAICompatLLM:
         host = self.base.partition("://")[2].partition("/")[0].lower()
         is_xkiro = host == "api.xkiro.com"
         is_openrouter = host == "openrouter.ai"
-        options = [("auto", "Auto — best available FREE model")] if is_openrouter else []
+        options = [("auto", "Auto — best available FREE model with TOOLS")] if is_openrouter else []
         for row in rows:
             model_id = str(row["id"])
             if is_openrouter:
-                label = model_id + (" · FREE" if _is_free_model(row) else "")
+                tier = "FREE" if _is_free_model(row) else "PAID / ACCESS REQUIRED"
+                supported = row.get("supported_parameters")
+                if isinstance(supported, (list, tuple, set)):
+                    params = set(supported)
+                    capability = (
+                        "TOOLS"
+                        if {"tools", "tool_choice"}.issubset(params)
+                        else "NO TOOLS"
+                    )
+                else:
+                    capability = "TOOL SUPPORT UNKNOWN"
+                label = f"{model_id} · {tier} · {capability}"
             elif is_xkiro:
                 display = str(row.get("display_name") or model_id)
                 tier = str(row.get("access_tier") or "unknown").strip().upper()
@@ -742,6 +782,68 @@ class OpenAICompatLLM:
                 label = model_id
             options.append((model_id, label))
         return sorted(options, key=lambda item: item[0].casefold())
+
+    def ensure_tools_known(self) -> tuple[bool, str] | None:
+        """Fail closed for manually selected OpenRouter models without verified tools.
+
+        Other OpenAI-compatible endpoints do not expose a common capability
+        catalogue, so their declared adapter contract remains unchanged.
+        OpenRouter publishes supported_parameters; xKiro publishes a per-model
+        capabilities object. Both are checked before MINDER exposes desktop tools.
+        """
+        host = self.base.partition("://")[2].partition("/")[0].split(":")[0].lower()
+        if host not in ("openrouter.ai", "api.xkiro.com"):
+            return None
+
+        # Auto is an OpenRouter-only mode with a strict resolver: it either
+        # returns a confirmed-free model with native tools or raises. Preserve
+        # that failure instead of silently turning it into chat-only mode.
+        model = (
+            self._resolve_model()
+            if host == "openrouter.ai" and self._auto_model
+            else self.model
+        )
+        if not model:
+            self.caps["tools"] = False
+            return False, "No OpenRouter model is selected."
+
+        if not self.caps.get("tools"):
+            return False, "Native tool calling is disabled in the provider settings."
+
+        try:
+            rows = self._model_rows(timeout=8.0)
+        except Exception as exc:
+            self.caps["tools"] = False
+            return False, (
+                "OpenRouter model capabilities could not be verified: "
+                + _terse(str(exc), 120)
+            )
+
+        row = next(
+            (item for item in rows if str(item.get("id") or "") == model),
+            None,
+        )
+        if row is None:
+            self.caps["tools"] = False
+            return False, f"OpenRouter returned no capability record for '{model}'."
+
+        if host == "openrouter.ai":
+            supported, detail = _openrouter_tool_support(row)
+        else:
+            capabilities = row.get("capabilities")
+            if not isinstance(capabilities, dict) or "tools" not in capabilities:
+                supported, detail = False, (
+                    "xKiro did not report native tool support for this model."
+                )
+            elif not bool(capabilities.get("tools")):
+                supported, detail = False, (
+                    "xKiro does not advertise native tool calling for this model."
+                )
+            else:
+                supported, detail = True, ""
+
+        self.caps["tools"] = supported
+        return supported, detail
 
     # A 1x1 transparent PNG — 68 bytes, the smallest thing that is a real image.
     _PIXEL = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"

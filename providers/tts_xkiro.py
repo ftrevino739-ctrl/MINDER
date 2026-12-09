@@ -135,6 +135,25 @@ class XKiroTTS:
             raise RuntimeError("xKiro returned an empty or invalid MP3 audio response.")
         return pcm
 
+    async def warmup(self, log=None) -> bool:
+        """Validate the account and voice catalogue without requesting speech."""
+        try:
+            ready, detail = await asyncio.to_thread(self.probe)
+            if log:
+                log(
+                    f"SYS: xKiro voice ready — {detail}"
+                    if ready else
+                    f"ERR: xKiro voice not ready — {detail}"
+                )
+            return bool(ready)
+        except Exception as exc:
+            if log:
+                log(
+                    f"ERR: xKiro voice preflight failed — "
+                    f"{type(exc).__name__}: {str(exc)[:160]}"
+                )
+            return False
+
     async def speak(self, text: str, voice: str = "", language: str = "") -> AsyncIterator[bytes]:
         import httpx
         from .tts_system import _split
@@ -267,6 +286,13 @@ PROVIDER = {
     "label": "xKiro Voice",
     "hint": "Cloud speech · includes a Mexican Spanish voice · per-character billing",
     "requires": ("httpx",),
+    # The TTS factory also reuses this credential when its own key is blank.
+    # The registry's generic hosted-key validation must know about that same
+    # supported path, or it disables speech before the factory can use it.
+    "shared_api_key_from": "openai_compat@xkiro",
+    # The voice list is public and can be populated before the person enters
+    # credentials; speech itself still requires the account key at runtime.
+    "catalogue_public": True,
     "catalog": (
         {"id": "xkiro", "label": "xKiro · Voice catalogue",
          "note": "cloud · per character · daily allowance varies by plan",

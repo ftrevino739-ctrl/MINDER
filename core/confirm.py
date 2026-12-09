@@ -59,6 +59,9 @@ class _Pending:
 
 
 _pending: Optional[_Pending] = None
+# Keep the confirmation gate occupied until an approved operation has actually
+# finished and its result has been sent back to the active conversation.
+_executing_title: Optional[str] = None
 _lock = threading.Lock()
 
 # Set once at startup by main.py. Signature: (title, detail) -> None for show,
@@ -66,12 +69,18 @@ _lock = threading.Lock()
 _show_cb: Optional[Callable[[str, str], None]] = None
 _hide_cb: Optional[Callable[[], None]] = None
 _log_cb:  Optional[Callable[[str], None]] = None
+_result_cb: Optional[Callable[[str, str, str], None]] = None
 
 
-def bind(show, hide, log=None) -> None:
-    """Wire this module to the HUD. Called once from main.py at startup."""
-    global _show_cb, _hide_cb, _log_cb
-    _show_cb, _hide_cb, _log_cb = show, hide, log
+def bind(show, hide, log=None, on_result=None) -> None:
+    """Wire the HUD and the conversation's completion channel.
+
+    on_result(title, status, detail) is called after the human decision and
+    after the deferred operation has actually finished. It must not perform
+    UI work directly; main.py uses it to queue a message on the session loop.
+    """
+    global _show_cb, _hide_cb, _log_cb, _result_cb
+    _show_cb, _hide_cb, _log_cb, _result_cb = show, hide, log, on_result
 
 
 def _log(msg: str) -> None:
@@ -80,6 +89,17 @@ def _log(msg: str) -> None:
             _log_cb(msg)
         except Exception:
             pass
+
+
+def _notify_result(p: _Pending, status: str, detail: str) -> None:
+    """Return the human decision and real operation outcome to the conversation."""
+    callback = _result_cb
+    if callback is None:
+        return
+    try:
+        callback(p.title, status, str(detail or ""))
+    except Exception as exc:
+        _log(f"ERR: Could not return confirmation result to the conversation — {type(exc).__name__}")
 
 
 def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
@@ -114,10 +134,15 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     pending = _Pending(key=key, title=title, detail=detail,
                         run=run, at=time.monotonic())
     with _lock:
-        # The caller's pending_title() check is helpful for a friendly message,
-        # but it is not atomic with request(). Multiple action workers can reach
-        # this function at once; never let a later request replace the first
-        # human decision already waiting on the HUD.
+        # Only one consequential operation may occupy the confirmation lane:
+        # either waiting for the human decision or executing after approval.
+        # Clearing _pending on CONFIRM must not let a second operation overlap
+        # the first one's external side effects.
+        if _executing_title:
+            return (
+                f"[CONFIRMATION_BLOCKED] An approved operation is still running "
+                f"('{_executing_title}'). No new operation was queued or executed."
+            )
         if (_pending is not None
                 and time.monotonic() - _pending.at <= TIMEOUT_SECONDS):
             return (
@@ -146,15 +171,20 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
 
 
 def resolve(accepted: bool) -> None:
-    """Called by the UI when the user presses CONFIRM or CANCEL.
+    """Resolve the one visible human decision and report its final outcome.
 
-    Runs the stored callable on a worker thread — this is invoked from the Qt
-    thread, and shutting the machine down from inside a button handler would
-    freeze the interface on its way out."""
-    global _pending
+    The operation still runs off the Qt thread. Its result is then sent back
+    through on_result so the same assistant that requested approval can explain
+    what happened in the user's language.
+    """
+    global _pending, _executing_title
 
     with _lock:
         p, _pending = _pending, None
+        expired = bool(p is not None
+                       and time.monotonic() - p.at > TIMEOUT_SECONDS)
+        if p is not None and accepted and not expired:
+            _executing_title = p.title
 
     if _hide_cb:
         try:
@@ -165,23 +195,46 @@ def resolve(accepted: bool) -> None:
     if p is None:
         return
 
-    if time.monotonic() - p.at > TIMEOUT_SECONDS:
+    if expired:
+        detail = "The confirmation expired before the operation was approved. Nothing was executed."
         _log(f"SYS: Confirmation expired — {p.title}")
+        _notify_result(p, "expired", detail)
         return
 
     if not accepted:
+        detail = "The user cancelled the operation. Nothing was executed."
         _log(f"SYS: Cancelled — {p.title}")
+        _notify_result(p, "cancelled", detail)
         return
 
     def _worker():
+        global _executing_title
         try:
-            result = p.run() or "Done."
-            _log(f"SYS: Confirmed — {p.title}. {result}")
-        except Exception as e:
-            _log(f"ERR: {p.title} failed — {e}")
+            try:
+                result = p.run()
+                detail = str(result) if result is not None else "The operation returned without a result."
+                _log(f"SYS: Confirmed — {p.title}. {detail}")
+                _notify_result(p, "completed", detail)
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {exc}"
+                _log(f"ERR: {p.title} failed — {detail}")
+                _notify_result(p, "failed", detail)
+        finally:
+            with _lock:
+                if _executing_title == p.title:
+                    _executing_title = None
 
-    threading.Thread(target=_worker, daemon=True,
-                     name=f"confirm-{p.key}").start()
+    worker = threading.Thread(target=_worker, daemon=True,
+                              name=f"confirm-{p.key}")
+    try:
+        worker.start()
+    except Exception as exc:
+        with _lock:
+            if _executing_title == p.title:
+                _executing_title = None
+        detail = f"Could not start the approved operation ({type(exc).__name__}). Nothing was executed."
+        _log(f"ERR: {p.title} failed — {detail}")
+        _notify_result(p, "failed", detail)
 
 
 def pending_title() -> str:

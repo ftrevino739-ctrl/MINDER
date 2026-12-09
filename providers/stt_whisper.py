@@ -60,6 +60,61 @@ MODELS = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo")
 # rare proper noun. `small` is noticeably better and roughly twice the wait.
 DEFAULT_MODEL = "base"
 
+# Hosted Whisper APIs commonly report a language name ("spanish") rather than
+# the ISO code ("es") returned by faster-whisper. Piper's voice catalogue uses
+# ISO-style language codes, so normalise the names before passing them through.
+_LANGUAGE_NAMES = {
+    "afrikaans": "af", "albanian": "sq", "amharic": "am",
+    "arabic": "ar", "armenian": "hy", "azerbaijani": "az",
+    "basque": "eu", "belarusian": "be", "bengali": "bn",
+    "bosnian": "bs", "bulgarian": "bg", "catalan": "ca",
+    "cantonese": "zh", "chinese": "zh", "croatian": "hr",
+    "czech": "cs", "danish": "da", "dutch": "nl",
+    "english": "en", "estonian": "et", "finnish": "fi",
+    "french": "fr", "galician": "gl", "georgian": "ka",
+    "german": "de", "greek": "el", "gujarati": "gu",
+    "haitian creole": "ht", "hebrew": "he", "hindi": "hi",
+    "hungarian": "hu", "icelandic": "is", "indonesian": "id",
+    "italian": "it", "japanese": "ja", "javanese": "jv",
+    "kannada": "kn", "kazakh": "kk", "khmer": "km",
+    "korean": "ko", "lao": "lo", "latin": "la",
+    "latvian": "lv", "lithuanian": "lt", "luxembourgish": "lb",
+    "macedonian": "mk", "malay": "ms", "malayalam": "ml",
+    "marathi": "mr", "maori": "mi", "nepali": "ne",
+    "norwegian": "no", "pashto": "ps", "persian": "fa",
+    "polish": "pl", "portuguese": "pt", "punjabi": "pa",
+    "romanian": "ro", "russian": "ru", "sanskrit": "sa",
+    "serbian": "sr", "sindhi": "sd", "sinhala": "si",
+    "slovak": "sk", "slovenian": "sl", "spanish": "es",
+    "swahili": "sw", "swedish": "sv", "tagalog": "tl",
+    "tajik": "tg", "tamil": "ta", "tatar": "tt",
+    "telugu": "te", "thai": "th", "tibetan": "bo",
+    "turkish": "tr", "ukrainian": "uk", "urdu": "ur",
+    "uzbek": "uz", "vietnamese": "vi", "welsh": "cy",
+    "yiddish": "yi", "yoruba": "yo",
+}
+
+
+def _language_code(value: str) -> str:
+    """Normalise a language label/code to the short code used by voice catalogues."""
+    raw = str(value or "").strip().lower().replace("_", "-")
+    if not raw:
+        return ""
+    base = raw.split("-", 1)[0]
+    return _LANGUAGE_NAMES.get(raw, _LANGUAGE_NAMES.get(base, base))
+
+
+def _supports_verbose_json(model: str) -> bool:
+    """Only request Whisper's language metadata from models that support it.
+
+    Newer OpenAI transcription models such as gpt-4o-transcribe accept only
+    JSON. The classic Whisper endpoints used by OpenAI and Groq support the
+    verbose response containing the detected language.
+    """
+    return str(model or "").strip().lower() in {
+        "whisper-1", "whisper-large-v3", "whisper-large-v3-turbo",
+    }
+
 
 def _threads() -> int:
     """How many CPU threads recognition may use.
@@ -209,22 +264,43 @@ class WhisperSTT:
         base = _normalise(self.base_url)
         wav = audio.to_wav(pcm, rate=sample_rate)
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        data = {"model": self.model_name, "response_format": "json"}
+        response_format = (
+            "verbose_json" if _supports_verbose_json(self.model_name) else "json"
+        )
+        data = {"model": self.model_name, "response_format": response_format}
         if self.language:
-            data["language"] = self.language
+            data["language"] = _language_code(self.language) or self.language
         with httpx.Client(timeout=60.0, trust_env=not _is_loopback(base)) as cl:
             r = cl.post(f"{base}/audio/transcriptions", headers=headers,
                         data=data,
                         files={"file": ("speech.wav", wav, "audio/wav")})
+            if (
+                r.status_code == 400
+                and response_format == "verbose_json"
+                and any(token in str(r.text).lower()
+                        for token in ("response_format", "verbose_json", "unsupported format"))
+            ):
+                # Some OpenAI-compatible gateways implement only the minimal
+                # JSON response. Retry that documented fallback, not arbitrary
+                # authentication, quota or server failures.
+                data = dict(data, response_format="json")
+                r = cl.post(f"{base}/audio/transcriptions", headers=headers,
+                            data=data,
+                            files={"file": ("speech.wav", wav, "audio/wav")})
             if r.status_code >= 400:
                 raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
             payload = r.json()
-        # The hosted endpoint reports no confidence, so a language it names is
-        # taken as it always was — but through the same door, so the first-vs-
-        # switch rules stay in one place.
-        self._accept_language(
-            str(payload.get("language") or self.language or ""), 1.0, "x" * 99)
-        return (payload.get("text") or "").strip()
+
+        # Whisper's verbose JSON uses human-readable language names (for
+        # example, "english"); Piper's catalogue uses ISO codes such as "en".
+        transcript = str(payload.get("text") or "").strip()
+        detected = _language_code(payload.get("language") or self.language)
+        # Hosted endpoints do not expose Whisper's language probability. Use
+        # the actual transcript length rather than pretending the model gave us
+        # 99 characters of evidence, so short acknowledgements do not switch a
+        # previously established voice language.
+        self._accept_language(detected, 1.0, transcript)
+        return transcript
 
     # ── the contract ─────────────────────────────────────────────────────────
     async def transcribe(self, pcm: bytes, sample_rate: int = audio.MIC_RATE,
@@ -269,7 +345,7 @@ class WhisperSTT:
         warm-up costs nothing but the wait it is moving off the critical path.
         """
         if self.backend != "local":
-            return
+            return True
         try:
             await self._ensure_model(log)
             t0 = time.monotonic()
@@ -278,10 +354,13 @@ class WhisperSTT:
             if log:
                 log(f"SYS: speech recognition warm "
                     f"({time.monotonic() - t0:.1f}s, paid once)")
+            return True
         except Exception as e:
             if log:
-                log(f"SYS: speech model not ready — {type(e).__name__}: "
-                    f"{str(e)[:100]}")
+                log(f"ERR: speech model not ready — {type(e).__name__}: "
+                    f"{str(e)[:160]}")
+            return False
+
 
     def probe(self) -> tuple[bool, str]:
         if self.backend == "api":
@@ -313,14 +392,14 @@ PROVIDER = {
     # is first and is the one that needs no account, no key and no connection.
     "catalog": (
         {"id": "local", "label": "Whisper on this computer",
-         "note": "free · private · runs on the CPU", "local": True,
+         "note": "free · private · CPU · installs faster-whisper once", "local": True,
          "values": {"backend": "local", "base_url": "", "api_key": ""}},
         {"id": "groq", "label": "Groq Whisper",
-         "note": "cloud · very fast · free tier", "local": False,
+         "note": "cloud · free tier available · Groq account limits apply", "local": False,
          "values": {"backend": "api", "model": "whisper-large-v3-turbo",
                     "base_url": "https://api.groq.com/openai/v1"}},
         {"id": "openai", "label": "OpenAI Whisper",
-         "note": "cloud · needs a key", "local": False,
+         "note": "cloud · API key · usage billed to your OpenAI account", "local": False,
          "values": {"backend": "api", "model": "whisper-1",
                     "base_url": "https://api.openai.com/v1"}},
     ),
@@ -335,8 +414,8 @@ PROVIDER = {
               default="cpu", required=False, advanced=True,
               hint="CPU is the default and needs no graphics card"),
         Field("language", "Language", default="", required=False, advanced=True,
-              hint="Leave empty to detect it every time — the right setting "
-                   "unless you only ever speak one language"),
+              hint="Whisper models auto-detect when their response includes language metadata; "
+                   "set an ISO code such as es when using a JSON-only endpoint"),
         Field("base_url", "API address", default="", required=False,
               hint="Only for the api backend, e.g. https://api.groq.com/openai/v1"),
         Field("api_key", "API key", kind="secret", default="", required=False),

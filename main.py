@@ -54,7 +54,7 @@ from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
     save_session_summary, peek_last_session, consume_last_session,
     search_memory, set_trim_notifier, consume_saved_session_entries,
-    chunk_session_log,
+    chunk_session_log, remember, forget,
 )
 
 # The file-backed tools (open_app, web_search, browser_control, …) are no longer
@@ -270,7 +270,9 @@ def _describe_tools(declarations) -> str:
     return "\n".join(lines)
 
 
-def _describe_limits(has_vision: bool, has_mic: bool) -> str:
+def _describe_limits(
+    has_vision: bool, has_mic: bool, has_audio_out: bool = True
+) -> str:
     """The other half of self-knowledge: what is out of reach, and why.
 
     Derived from how the program is actually built, not from a list of refusals.
@@ -309,8 +311,17 @@ def _describe_limits(has_vision: bool, has_mic: bool) -> str:
         out.append("- You have no sight at all in this build.")
     if has_mic:
         out.append(
-            "- You hear nothing while the microphone is muted, and you cannot "
-            "unmute it yourself.")
+            "- Voice input is available only while the microphone is active. "
+            "You hear nothing while it is muted, and you cannot unmute it yourself.")
+    else:
+        out.append(
+            "- This selected engine has no working speech-recognition input. "
+            "You can still understand and answer typed messages, but do not claim "
+            "to hear the microphone.")
+    if not has_audio_out:
+        out.append(
+            "- This selected engine has no working text-to-speech output. "
+            "Write the answer in the conversation; do not claim that you spoke it.")
     return "\n".join(out)
 
 
@@ -453,12 +464,16 @@ TOOL_DECLARATIONS = [
     {
         "name": "save_memory",
         "description": (
-            "Save an important personal fact about the user to long-term memory. "
-            "Call this silently whenever the user reveals something worth remembering: "
-            "name, age, city, job, preferences, hobbies, relationships, projects, or future plans. "
-            "Do NOT call for: weather, reminders, searches, or one-time commands. "
-            "Do NOT announce that you are saving — just call it silently. "
-            "Values must be in English regardless of the conversation language."
+            "Save a fact to long-term memory ONLY when the user explicitly asks you "
+            "to remember or save it (for example, 'remember this', 'guarda esto', "
+            "'recuérdalo para la próxima'). Never save details merely because the "
+            "user mentioned them. Never save passwords, API keys, access tokens, "
+            "financial account details, health information, political beliefs, "
+            "religion, sexual life or other sensitive personal data. Do not save "
+            "private conversation transcripts or microphone recordings. A repeated "
+            "save for the same category/key updates the existing value. Preserve "
+            "the user's language where practical; do not translate facts just to "
+            "store them."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -481,10 +496,27 @@ TOOL_DECLARATIONS = [
         }
     },
     {
+        "name": "forget_memory",
+        "description": (
+            "Delete a specific long-term memory entry when the user explicitly "
+            "asks you to forget it, remove it or stop remembering it. Ask one "
+            "brief question if the category/key cannot be identified safely. "
+            "Never delete all memory unless the user explicitly asks for that."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "category": {"type": "STRING", "description": "One of identity, preferences, projects, relationships, wishes, notes."},
+                "key": {"type": "STRING", "description": "Exact memory key to forget."}
+            },
+            "required": ["category", "key"]
+        }
+    },
+    {
         "name": "recall_memory",
         "description": (
-            "Look up a fact you have stored about the user but which is NOT in "
-            "the memory block of your system prompt. "
+            "Look up a stored personal fact or one of the recent session summaries "
+            "that is NOT in the memory block of your system prompt. "
             "The prompt lists the keys it did not have room for under "
             "'[ALSO REMEMBERED]' — if the user asks about anything named there, "
             "call this FIRST. "
@@ -595,11 +627,16 @@ class JarvisLive:
         # Serialises the per-tool dispatch decision against UI-thread interrupts.
         self._tool_dispatch_lock   = threading.Lock()
         # Which engine is holding the conversation, and what it can do.
-        # None means Gemini Live — the default and, unless somebody has gone to
-        # the providers settings and chosen otherwise, always the case. Every
-        # branch below that reads it treats None as "everything is available",
-        # so the Live path is exactly what it was.
+        # None is the sentinel for the explicitly selected Gemini Live path.
+        # The provider pipeline is the default (see get_provider_mode()); once
+        # selected, its measured capabilities replace this sentinel. Branches
+        # that see None therefore describe the Live engine's capabilities.
         self._engine_caps          = None
+        # Provider instances validated before the prompt is built. Optional
+        # speech components may fail independently without disabling text chat.
+        self._resolved_pipeline_parts = None
+        self._confirmation_result_lock = threading.Lock()
+        self._pending_confirmation_results: list[str] = []
         # Set only when a local pipeline is running, so push-to-talk can tell it
         # the turn is over. Live decides that on the server; nothing does here.
         self._engine               = None
@@ -641,6 +678,7 @@ class JarvisLive:
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
+        self.ui.on_skills_change = self._on_skills_change
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
 
@@ -666,6 +704,8 @@ class JarvisLive:
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
+        self._conversation_history: list[dict[str, str]] = []
+        self._conversation_history_lock = threading.Lock()
         self._summary_lock: asyncio.Lock | None = None  # serialise reconnect and shutdown saves
 
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
@@ -695,6 +735,16 @@ class JarvisLive:
             notify=lambda msg: self.ui.write_log(f"SYS: {msg}"),
         )
         self.ui.get_plugins = self._plugin_registry.list_for_ui
+        self.ui.get_actions = lambda: [
+            {
+                "name": str(tool.get("name") or ""),
+                "description": str(tool.get("description") or ""),
+                "file": "MINDER core",
+                "valid": True,
+                "always_available": True,
+            }
+            for tool in TOOL_DECLARATIONS
+        ] + self._action_registry.list_for_ui()
         self.ui.get_plugin_settings = self._plugin_registry.settings_schemas  # ⚙ settings tab
         self.ui.request_say = self.plugin_say   # plugins: mid-task speech channel
 
@@ -784,6 +834,13 @@ class JarvisLive:
     def _ui_wake_toggle(self, enable: bool) -> str:
         """Enable/disable wake word from the settings UI. Returns a status token."""
         if enable:
+            if (self._engine is not None
+                    and not bool(getattr(self._engine, "caps", {}).get("audio_in"))):
+                self.ui.write_log(
+                    "SYS: Wake word needs working HEARING / speech recognition. "
+                    "Set up HEARING first; typed requests still work."
+                )
+                return "unavailable"
             if not wake_is_ready():
                 return "need_download"
             if not self._ensure_wake_detector():
@@ -909,11 +966,54 @@ class JarvisLive:
         self.request_reconnect(keep_context=False, reason="new voice")
 
     def _on_audio_device_change(self):
-        """Microphone or speaker changed. Both streams are opened inside the
-        session TaskGroup, so they can only be re-opened by rebuilding it —
-        but the conversation is kept, which is the whole reason resumption
-        landed before this feature did."""
+        """Microphone or speaker changed. Reopen the streams, keeping context."""
         self.request_reconnect(keep_context=True, reason="audio device")
+
+    def _on_skills_change(self):
+        """Apply skill changes without discarding the local pipeline's history."""
+        engine = self._engine
+        loop = self._loop
+        if loop is None or loop.is_closed() or not loop.is_running():
+            self.ui.write_log(
+                "SYS: Skill preference saved. It will be loaded by the next session."
+            )
+            return
+
+        if engine is not None and callable(getattr(engine, "update_config", None)):
+            # PipelineEngine owns its conversation history locally. Rebuilding
+            # that engine for a skill toggle would silently erase the thread.
+            # Update declarations on its owning loop instead; a generation
+            # already in progress uses its original schema, and the next
+            # request receives the refreshed skill list.
+            def _refresh_local_tools():
+                if self._engine is not engine:
+                    self.request_reconnect(keep_context=True, reason="skills")
+                    return
+                try:
+                    engine.update_config(self._build_config())
+                except Exception as exc:
+                    self.ui.write_log(
+                        f"ERR: Could not refresh local skills ({exc}); reconnecting."
+                    )
+                    self.request_reconnect(keep_context=True, reason="skills")
+                    return
+                self.ui.write_log(
+                    "SYS: Skills refreshed. The local conversation is preserved; "
+                    "new abilities are available on your next request."
+                )
+
+            try:
+                loop.call_soon_threadsafe(_refresh_local_tools)
+            except RuntimeError as exc:
+                self.ui.write_log(
+                    f"ERR: Could not schedule the skill update ({exc}). "
+                    "It will be loaded by the next session."
+                )
+            return
+
+        # Gemini Live receives its tool declaration list when the session is
+        # created, so rebuild that session using its resumption handle.
+        self.request_reconnect(keep_context=True, reason="skills")
 
     def _ensure_executor(self):
         """Give the loop a working thread pool before every connect.
@@ -982,22 +1082,171 @@ class JarvisLive:
         return (url, key, f"{url}/auto-login?key={key}", manual,
                 getattr(self._dashboard, "_bind_error", "") or "")
 
-    def _on_text_command(self, text: str):
+    def _remember_conversation_message(self, role: str, content: str) -> None:
+        """Keep recent plain-text turns in RAM for provider-pipeline reconnects.
+
+        The durable session summary has a separate lifecycle and can be
+        consumed after saving. This bounded working context survives those
+        saves, never writes raw conversation text to disk, and excludes tool
+        payloads and image data.
+        """
+        role = str(role or "").strip().lower()
+        content = str(content or "").strip()
+        if role not in {"user", "assistant"} or not content:
+            return
+
+        with self._conversation_history_lock:
+            if self._conversation_history:
+                last = self._conversation_history[-1]
+                if last.get("role") == role and last.get("content") == content:
+                    return
+            self._conversation_history.append({"role": role, "content": content})
+            if len(self._conversation_history) > 48:
+                del self._conversation_history[:-48]
+
+            label = "User" if role == "user" else self._asst_name
+            self._session_log.append(f"{label}: {content}")
+
+    def _pipeline_history_snapshot(self) -> list[dict[str, str]]:
+        """Return unambiguous user/assistant pairs; omit incomplete clusters."""
+        with self._conversation_history_lock:
+            history = [dict(item) for item in self._conversation_history]
+
+        completed: list[dict[str, str]] = []
+        pending_user = None
+        ambiguous = False
+        for item in history:
+            role = item.get("role")
+            if role == "user":
+                if pending_user is None and not ambiguous:
+                    pending_user = item
+                else:
+                    # An answer after overlapping submissions cannot safely be
+                    # attributed to either request. Drop this whole cluster.
+                    pending_user = None
+                    ambiguous = True
+            elif role == "assistant":
+                if pending_user is not None:
+                    completed.extend((pending_user, item))
+                pending_user = None
+                ambiguous = False
+
+        return completed[-16:]
+
+    def _on_text_command(self, text: str) -> bool:
+        """Submit a typed message through the same session contract as voice.
+
+        Typing is an intentional interaction, so it wakes a sleeping assistant
+        without requiring the user to repeat a wake phrase or find another
+        control. The UI clears the draft only when this method queues it.
+        """
+        from core.session_io import submit_text
+
+        message = str(text or "").strip()
+        if not message:
+            return False
+
+        def report(error: str) -> None:
+            self.ui.write_log(f"ERR: {error}")
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+
         if not self._loop or not self.session:
-            return
-        # Respect wake-word sleep: a typed command must not be answered while
-        # asleep either (the sleep gate is not just for the mic). Wake first with
-        # The selected wake phrase or the WAKE NOW button.
+            report("MINDER is not connected. Your message was kept in the input box.")
+            return False
+
         if self._wake_enabled and not self._awake:
-            self.ui.write_log(f"SYS: I'm asleep — say '{self._wake_phrase()}' or tap WAKE NOW first.")
-            return
-        asyncio.run_coroutine_threadsafe(
-            self.session.send_client_content(
-                turns={"role": "user", "parts": [{"text": text}]},
-                turn_complete=True
-            ),
-            self._loop
+            self.wake(reason="typed command")
+
+        accepted = submit_text(
+            self._loop, self.session, message, on_error=report,
+            user_input=True,
         )
+        if accepted and not callable(getattr(self.session, "send_text", None)):
+            # Gemini Live does not return typed requests as input transcripts.
+            # The provider pipeline emits its transcript when the serialized
+            # turn actually begins, preserving user/assistant order.
+            self._remember_conversation_message("user", message)
+        if accepted and not self.ui.muted:
+            self.ui.set_state("THINKING")
+        return accepted
+
+    def _on_confirmation_result(
+        self, title: str, status: str, detail: str
+    ) -> bool:
+        """Feed the human approval outcome back into the same conversation."""
+        from core import outcome
+        from core.session_io import submit_text
+
+        status = str(status or "unknown").strip().lower()
+        safe_status = status if status in {
+            "completed", "cancelled", "expired", "failed"
+        } else "unknown"
+        # The operation title and tool result may contain filenames, page text
+        # or other data. Keep them in the untrusted-data boundary; only the
+        # application-authored status and reporting instruction are trusted.
+        detail_text = str(detail or "")
+        if len(detail_text) > 12_000:
+            detail_text = detail_text[:12_000] + "\n[remaining result text omitted]"
+        data = outcome.untrusted(
+            "confirmation_result",
+            f"operation={title}\nresult={detail_text}",
+        )
+        message = (
+            "[CONFIRMATION_RESULT]\n"
+            f"status={safe_status}\n"
+            f"{data}\n"
+            "This is the final result of the operation that was awaiting the "
+            "person's decision. Report the actual outcome once in the user's "
+            "language. A cancelled or expired operation was not executed. "
+            "A failed operation did not succeed. Do not repeat the operation "
+            "or call its tool again."
+        )
+
+        def remember() -> None:
+            with self._confirmation_result_lock:
+                if message not in self._pending_confirmation_results:
+                    # A handful of pending approvals is enough to survive a
+                    # reconnect without allowing an unbounded event backlog.
+                    if len(self._pending_confirmation_results) >= 20:
+                        self._pending_confirmation_results.pop(0)
+                    self._pending_confirmation_results.append(message)
+
+        def report(error: str) -> None:
+            remember()
+            self.ui.write_log(
+                f"ERR: {error} The confirmation result is queued for the next session."
+            )
+
+        accepted = submit_text(
+            self._loop, self.session, message, on_error=report
+        )
+        if accepted and not self.ui.muted:
+            self.ui.set_state("THINKING")
+        return accepted
+
+    def _flush_pending_confirmation_results(self) -> None:
+        """Deliver decisions completed while the conversation was reconnecting."""
+        from core.session_io import submit_text
+
+        with self._confirmation_result_lock:
+            pending = list(self._pending_confirmation_results)
+            self._pending_confirmation_results.clear()
+
+        for message in pending:
+            def requeue(error: str, item=message) -> None:
+                with self._confirmation_result_lock:
+                    if item not in self._pending_confirmation_results:
+                        self._pending_confirmation_results.append(item)
+                self.ui.write_log(
+                    f"ERR: {error} Confirmation result kept for the next reconnect."
+                )
+
+            if not submit_text(
+                self._loop, self.session, message, on_error=requeue
+            ):
+                # submit_text has already reported and re-queued the event.
+                break
 
     def _tail_active(self) -> bool:
         """True while the speakers may still be finishing our last sentence."""
@@ -1273,7 +1522,10 @@ class JarvisLive:
             "capabilities": _describe_tools(_all_decls),
             "limits": _describe_limits(
                 has_vision="screen_process" in _names,
-                has_mic=True,
+                has_mic=(self._engine_caps.get("audio_in", True)
+                         if self._engine_caps is not None else True),
+                has_audio_out=(self._engine_caps.get("audio_out", True)
+                               if self._engine_caps is not None else True),
             ),
         })
 
@@ -1397,16 +1649,25 @@ class JarvisLive:
 
         if name == "save_memory":
             category = args.get("category", "notes")
-            key      = args.get("key", "")
-            value    = args.get("value", "")
-            if key and value:
-                update_memory({category: {key: {"value": value}}})
-                print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
+            key = args.get("key", "")
+            value = args.get("value", "")
+            result = remember(key, value, category)
+            print(f"[Memory] {result}")
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
             return types.FunctionResponse(
                 id=fc.id, name=name,
-                response={"result": "ok", "silent": True}
+                response={"result": result}
+            )
+
+        if name == "forget_memory":
+            result = forget(args.get("key", ""), args.get("category", "notes"))
+            print(f"[Memory] {result}")
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return types.FunctionResponse(
+                id=fc.id, name=name,
+                response={"result": result}
             )
 
         loop   = asyncio.get_event_loop()
@@ -1585,8 +1846,32 @@ class JarvisLive:
 
     async def _listen_audio(self):
         print("[MINDER] 🎤 Mic started")
+        from core.audio_feedback import AudioCallbackFeedback
+        audio_feedback = AudioCallbackFeedback(self.ui.write_log)
+        if (self._engine is not None
+                and not bool(getattr(self._engine, "caps", {}).get("audio_in"))):
+            # Do not open a microphone that this selected engine cannot use.
+            # Typed commands remain active through send_client_content().
+            self.ui.write_log(
+                "SYS: Microphone capture is off because this pipeline has no "
+                "working speech-recognition provider. Configure HEARING to use voice."
+            )
+            return
 
         def callback(indata, frames, time_info, status):
+            # PortAudio reports dropped/incomplete mic blocks through status.
+            # Surface each distinct warning once, without flooding the real-time
+            # callback or misdiagnosing the problem as a language-model failure.
+            audio_feedback.report(status)
+
+            # A pipeline recogniser can fail its warm-up after the audio stream
+            # has opened. Re-check its capability on every callback so buffered
+            # speech is never sent to a backend that already reported failure.
+            active_engine = self._engine
+            if (active_engine is not None
+                    and not bool(active_engine.caps.get("audio_in"))):
+                return
+
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so MINDER can't respond to speech not addressed to it and
@@ -1825,7 +2110,7 @@ class JarvisLive:
                             if full_in:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
-                                self._session_log.append(f"User: {full_in}")
+                                self._remember_conversation_message("user", full_in)
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "user",
@@ -1844,7 +2129,7 @@ class JarvisLive:
                             if full_out:
                                 self._last_out_logged = full_out
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
-                                self._session_log.append(f"{self._asst_name}: {full_out}")
+                                self._remember_conversation_message("assistant", full_out)
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "jarvis",
@@ -2434,59 +2719,208 @@ class JarvisLive:
             return "pipeline"
 
     def _resolve_engine_caps(self):
-        """What the explicitly chosen engine can do — or None for Gemini Live.
+        """Resolve the selected engine and measure its real capabilities.
 
-        Called BEFORE `_build_config()`, because the tool declarations depend on
-        the answer. Building the providers here rather than later is deliberate:
-        the registry caches them by configuration, so the objects made now are
-        the same ones the engine gets a moment later. A provider setup failure
-        stops the pipeline; it must never trigger an implicit Gemini fallback.
+        The language model is required. Speech recognition and speech synthesis
+        are optional parts: a broken/missing voice component must not take down
+        typed chat, and the prompt must not claim that a component is available
+        just because its service ID was saved in settings.
         """
+        self._resolved_pipeline_parts = None
         if self._engine_mode() != "pipeline":
             return None
+
         try:
-            from memory.config_manager import get_pipeline, get_provider_config
+            from memory.config_manager import (
+                get_pipeline, get_provider_config, save_provider_config,
+            )
             from providers import registry
 
             pipe = get_pipeline()
             llm_id = str(pipe.get("llm") or "").strip()
             if not llm_id:
                 raise RuntimeError("no language model is chosen")
-            missing = registry.missing_fields(llm_id, get_provider_config(llm_id))
+            llm_cfg = get_provider_config(llm_id)
+            missing = registry.missing_fields(llm_id, llm_cfg)
             if missing:
                 raise RuntimeError(f"{llm_id} needs: {', '.join(missing)}")
-            llm = registry.build(llm_id, get_provider_config(llm_id))
+            llm = registry.build(llm_id, llm_cfg)
 
-            # Ask the model whether it can see, once, and remember the answer.
-            #
-            # This decides whether `screen_process` is declared at all, so it
-            # has to be settled BEFORE the config is built. Leaving it to the
-            # panel's TEST button meant that anybody who never pressed it ran a
-            # vision model with its eyes switched off — silently, and for every
-            # session. Measured once per model, in about a second, then read
-            # from the settings for ever after.
-            from memory.config_manager import save_provider_config
+            # Some gateways publish tool support per MODEL rather than per
+            # endpoint. Resolve it before building the prompt so unavailable
+            # actions are not presented to a chat-only model.
+            tool_support_detail = ""
+            check_tools = getattr(llm, "ensure_tools_known", None)
+            if callable(check_tools):
+                checked = check_tools()
+                if isinstance(checked, tuple) and len(checked) == 2:
+                    tool_status, detail = checked
+                    if tool_status is False:
+                        tool_support_detail = str(detail or "")
+
+            llm_caps = dict(getattr(llm, "caps", {}) or {})
+            if not llm_caps.get("tools"):
+                detail = f" ({tool_support_detail})" if tool_support_detail else ""
+                self.ui.write_log(
+                    f"ERR: {llm_id} has no verified native tool calling{detail}. "
+                    "MINDER can still chat, but it cannot open apps or execute "
+                    "desktop actions with this model. Choose a model marked TOOLS."
+                )
+            elif llm_caps.get("tool_format") == "prompt":
+                self.ui.write_log(
+                    "SYS: This model uses prompt-generated JSON for actions. "
+                    "Tool routing is less reliable than native tool calling; "
+                    "choose a model marked TOOLS with native support when possible."
+                )
+
+            # Vision must be settled before the tool declarations are composed.
             ensure = getattr(llm, "ensure_vision_known", None)
             if ensure is not None:
                 try:
-                    seen = ensure(lambda v, _id=llm_id: save_provider_config(_id, v))
+                    seen = ensure(lambda values, _id=llm_id:
+                                  save_provider_config(_id, values))
                     self.ui.write_log(
                         f"SYS: {llm_id} "
                         + ("can see images." if seen else "is text only."))
-                except Exception as e:
-                    print(f"[MINDER] vision check skipped: {e}")
+                except Exception as exc:
+                    print(f"[MINDER] vision check skipped: {exc}")
+
+            # Optional voice components are validated independently. Text
+            # commands and text replies remain available even when either one
+            # cannot be constructed.
+            parts = {"llm": llm, "stt": None, "tts": None}
+            labels = {
+                "stt": ("voice input", "speech recognition"),
+                "tts": ("spoken replies", "speech synthesis"),
+            }
+            for slot in ("stt", "tts"):
+                provider_id = str(pipe.get(slot) or "").strip()
+                if not provider_id:
+                    reason = "no provider is selected"
+                    self.ui.write_log(
+                        f"SYS: {labels[slot][0].capitalize()} disabled: {reason}. "
+                        + ("Typed commands still work." if slot == "stt"
+                           else "Text replies remain available.")
+                    )
+                    continue
+
+                values = dict(get_provider_config(provider_id) or {})
+                values["log"] = self.ui.write_log
+                try:
+                    missing = registry.missing_fields(provider_id, values)
+                    if missing:
+                        raise RuntimeError(
+                            f"missing required settings: {', '.join(missing)}"
+                        )
+                    candidate = registry.build(provider_id, values)
+                    # A constructed provider is not necessarily a usable
+                    # provider. Whisper's factory is intentionally lazy, so
+                    # the local backend can be instantiated even when the
+                    # optional faster-whisper package is absent. Check its
+                    # side-effect-free preflight before enabling the mic.
+                    if slot == "stt":
+                        preflight = getattr(candidate, "probe", None)
+                        if callable(preflight):
+                            ready, detail = preflight()
+                            if not ready:
+                                raise RuntimeError(detail or "speech recognition is not ready")
+                    parts[slot] = candidate
+                except Exception as exc:
+                    self.ui.write_log(
+                        f"ERR: {labels[slot][0].capitalize()} disabled: "
+                        f"{type(exc).__name__}: {exc}. "
+                        + ("Typed commands still work." if slot == "stt"
+                           else "Text replies remain available.")
+                    )
+
+            self._resolved_pipeline_parts = parts
+
+            # Wake detection is useful only when MINDER can also recognise the
+            # request that follows it. Keep the saved preference intact while
+            # HEARING is unavailable, then restore it automatically after the
+            # person configures speech recognition and reconnects.
+            wake_preference = bool(get_wake_word_enabled())
+            if parts["stt"] is None and wake_preference:
+                self._wake_enabled = False
+                self._awake = True
+                if self._wake_detector is not None:
+                    try:
+                        self._wake_detector.stop()
+                    except Exception:
+                        pass
+                self.ui.write_log(
+                    "SYS: Wake word paused because HEARING is unavailable. "
+                    "MINDER remains awake for typed requests; configure HEARING "
+                    "to use voice wake-up."
+                )
+            elif parts["stt"] is not None:
+                was_paused = not self._wake_enabled and wake_preference
+                self._wake_enabled = wake_preference
+                if was_paused:
+                    self.ui.write_log(
+                        "SYS: HEARING is ready again. Your saved wake-word "
+                        "preference has been restored."
+                    )
 
             caps = dict(getattr(llm, "caps", {}) or {})
-            caps["audio_out"] = bool(str(pipe.get("tts") or "").strip())
+            caps["audio_in"] = parts["stt"] is not None
+            caps["audio_out"] = parts["tts"] is not None
             return caps
-        except Exception as e:
+        except Exception as exc:
+            # No conversation can handle microphone input until the required
+            # language model is ready. Keep the HUD honest while setup is
+            # incomplete; typed drafts remain visible in the composer.
+            try:
+                self.ui.set_audio_input_available(False)
+            except Exception:
+                pass
             self.ui.write_log(
-                f"ERR: MINDER provider setup required ({e}). "
+                f"ERR: MINDER provider setup required ({exc}). "
                 "No audio or screen data will be sent to Gemini. "
                 "Open ENGINE & PROVIDERS and configure an LLM."
             )
-            print(f"[MINDER] Provider setup required: {e}")
-            raise RuntimeError(f"MINDER provider setup required: {e}") from e
+            print(f"[MINDER] Provider setup required: {exc}")
+            raise RuntimeError(f"MINDER provider setup required: {exc}") from exc
+
+    async def _warm_pipeline(self, engine) -> None:
+        """Warm the local audio providers and publish their verified readiness."""
+        await engine.warmup()
+        if self._engine is not engine:
+            return
+
+        audio_in = bool(engine.caps.get("audio_in"))
+        audio_out = bool(engine.caps.get("audio_out"))
+        if isinstance(self._engine_caps, dict):
+            self._engine_caps["audio_in"] = audio_in
+            self._engine_caps["audio_out"] = audio_out
+
+        # Rebuild the prompt with the capabilities that survived warm-up.
+        # update_config keeps PipelineEngine's current chat history intact.
+        try:
+            engine.update_config(self._build_config())
+        except Exception as exc:
+            self.ui.write_log(
+                f"ERR: Could not refresh local capability instructions ({exc})."
+            )
+
+        self.ui.set_audio_input_available(audio_in)
+        if not audio_in and self._wake_enabled:
+            self._wake_enabled = False
+            self._awake = True
+            if self._wake_detector is not None:
+                try:
+                    self._wake_detector.stop()
+                except Exception:
+                    pass
+            self.ui.write_log(
+                "SYS: Wake word paused because HEARING failed its warm-up. "
+                "Typed requests remain available; check HEARING and run TEST."
+            )
+        if not audio_out:
+            self.ui.write_log(
+                "SYS: SPEAKING is unavailable after warm-up. "
+                "Written replies remain available; check SPEAKING and run TEST."
+            )
 
     @asynccontextmanager
     async def _open_session(self, live_model: str, config):
@@ -2513,20 +2947,28 @@ class JarvisLive:
         from providers.engine_pipeline import PipelineEngine
 
         pipe = get_pipeline()
+        resolved = self._resolved_pipeline_parts
 
         def part(slot):
+            # Use the exact instances whose capabilities informed the system
+            # prompt. Rebuilding here could make the prompt claim voice support
+            # that the session cannot actually load.
+            if isinstance(resolved, dict) and slot in resolved:
+                return resolved[slot]
             pid = str(pipe.get(slot) or "").strip()
             if not pid:
                 return None
-            # `log` so a provider can say what it is doing — downloading a
-            # voice, loading a model — in the activity log rather than only on a
-            # console the user may not be watching.
             cfg = dict(get_provider_config(pid))
             cfg["log"] = self.ui.write_log
             return registry.build(pid, cfg)
 
         engine = PipelineEngine(part("llm"), part("stt"), part("tts"),
                                 config=config, log=self.ui.write_log)
+        restored = engine.restore_history(self._pipeline_history_snapshot())
+        if restored:
+            self.ui.write_log(
+                f"SYS: Restored {restored} recent conversation messages after reconnect."
+            )
         # Without push-to-talk nothing else knows when a sentence ended, so the
         # engine finds it in the audio. With push-to-talk the key release is the
         # signal and the detector stays out of the way.
@@ -2550,6 +2992,7 @@ class JarvisLive:
             show = self.ui.show_confirm,
             hide = self.ui.hide_confirm,
             log  = self.ui.write_log,
+            on_result = self._on_confirmation_result,
         )
         set_trim_notifier(self.ui.write_log)
 
@@ -2590,10 +3033,14 @@ class JarvisLive:
                 _resumed_with = self._resume_handle is not None
 
                 # Decided BEFORE the config is built, because the tool
-                # declarations depend on what the engine can serve. On a default
-                # install this returns None in a few microseconds and nothing
-                # below behaves any differently.
+                # declarations depend on what the engine can serve. Only an
+                # explicitly selected Gemini Live session returns None; the
+                # default provider pipeline supplies its measured capabilities.
                 self._engine_caps = self._resolve_engine_caps()
+                self.ui.set_audio_input_available(
+                    self._engine_caps is None
+                    or bool(self._engine_caps.get("audio_in", False))
+                )
                 config = self._build_config()
 
                 # The conversation itself. `_open_session` gives back a Gemini
@@ -2635,6 +3082,11 @@ class JarvisLive:
                     self._vision_last_time     = 0.0
                     with self._tool_dispatch_lock:
                         self._interrupted = False
+
+                    # A confirmation worker may finish while the connection is
+                    # being rebuilt. Do not strand that real-world outcome in
+                    # the log; deliver it into the restored conversation.
+                    self._flush_pending_confirmation_results()
 
                     print("[MINDER] Connected.")
                     if _resumed_with:
@@ -2695,7 +3147,7 @@ class JarvisLive:
                     # seconds and every one after it 1.2 — and eight seconds of
                     # nothing is how a working assistant gets reported broken.
                     if self._engine is not None:
-                        tg.create_task(self._engine.warmup())
+                        tg.create_task(self._warm_pipeline(self._engine))
 
                     # Morning briefing — fires once per process launch (if enabled).
                     # Skipped in wake-word mode: it comes up asleep, and a briefing

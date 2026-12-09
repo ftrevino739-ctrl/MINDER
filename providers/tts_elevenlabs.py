@@ -97,6 +97,25 @@ class ElevenLabsTTS:
                 if piece:
                     yield piece
 
+    async def warmup(self, log=None) -> bool:
+        """Validate the API key and chosen voice without generating billable audio."""
+        try:
+            ready, detail = await asyncio.to_thread(self.probe)
+            if log:
+                log(
+                    f"SYS: ElevenLabs voice ready — {detail}"
+                    if ready else
+                    f"ERR: ElevenLabs voice not ready — {detail}"
+                )
+            return bool(ready)
+        except Exception as exc:
+            if log:
+                log(
+                    f"ERR: ElevenLabs voice preflight failed — "
+                    f"{type(exc).__name__}: {str(exc)[:160]}"
+                )
+            return False
+
     async def speak(self, text: str, voice: str = "") -> AsyncIterator[bytes]:
         import httpx
 
@@ -251,7 +270,7 @@ PROVIDER = {
     "requires": ("httpx",),
     "catalog": (
         {"id": "elevenlabs", "label": "ElevenLabs",
-         "note": "cloud · one voice speaks every language", "local": False,
+         "note": "cloud · API key · usage follows your ElevenLabs plan", "local": False,
          "values": {}},
     ),
     "needs": (

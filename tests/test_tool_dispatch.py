@@ -151,5 +151,61 @@ class ToolDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Not executed", responses[1]["response"]["error"])
 
 
+    async def test_exception_returns_uncertain_result_and_stops_later_actions(self):
+        calls = self._calls(
+            ("1", "send_message"),
+            ("2", "open_app"),
+            ("3", "shutdown_jarvis"),
+        )
+        executed = []
+
+        async def execute(call):
+            executed.append(call.id)
+            if call.id == "1":
+                # The external effect may already have happened before the
+                # adapter raises, so the dispatcher must not claim certainty.
+                raise RuntimeError("provider-specific detail must not leak")
+            return {"id": call.id, "result": "unexpected"}
+
+        responses = await dispatch_function_calls(
+            calls,
+            execute,
+            is_interrupted=lambda: False,
+            response_factory=self._response,
+        )
+
+        self.assertEqual(executed, ["1"])
+        self.assertEqual([item["id"] for item in responses], ["1", "2", "3"])
+        self.assertEqual([item["name"] for item in responses],
+                         ["send_message", "open_app", "shutdown_jarvis"])
+        self.assertIn("RuntimeError", responses[0]["response"]["error"])
+        self.assertIn("unverified", responses[0]["response"]["error"])
+        self.assertNotIn("provider-specific detail",
+                         responses[0]["response"]["error"])
+        self.assertIn("Do not retry", responses[0]["response"]["error"])
+        self.assertTrue(all(
+            "Not executed" in item["response"]["error"]
+            for item in responses[1:]
+        ))
+
+    async def test_cancellation_is_not_converted_into_a_tool_failure(self):
+        calls = self._calls(("1", "open_app"))
+        executed = []
+
+        async def execute(call):
+            executed.append(call.id)
+            raise asyncio.CancelledError()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await dispatch_function_calls(
+                calls,
+                execute,
+                is_interrupted=lambda: False,
+                response_factory=self._response,
+            )
+
+        self.assertEqual(executed, ["1"])
+
+
 if __name__ == "__main__":
     unittest.main()

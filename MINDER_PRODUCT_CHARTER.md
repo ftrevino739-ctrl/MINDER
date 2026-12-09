@@ -82,11 +82,17 @@ Primary acceptance target: **Windows 11 on the user's 8 GB RAM PC** (Ryzen 5-cla
 - Not an autonomous agent with unrestricted permission to delete, send, purchase, install, shut down or alter the user's system.
 - Not a product that silently changes model vendors, uploads microphone/screen data to an unselected provider, or fabricates completion.
 
-## 6. Current implementation reality (2026-12-06 UTC)
+## 6. Current implementation reality (2026-12-08 UTC)
 
-Implemented foundations include the Windows-first Qt desktop application, provider pipeline and live catalog plumbing, STT/TTS adapters, synthetic voice-turn regression, push-to-talk queue boundaries, explicit interruption handling, desktop/browser/file/code tools, confirmation/undo safeguards, plugin hash approvals, persistent memory, session summarization, Liquid Glass UI surfaces, read-only environment diagnostics, and CI coverage.
+Implemented foundations include the Windows-first Qt desktop application, provider pipeline and live catalog plumbing, STT/TTS adapters, synthetic VAD/PTT voice-turn regression, FIFO serialization for overlapping typed and recognized-speech requests, bounded text-only reconnect context, hosted Whisper language metadata mapping into Piper voice selection, strict tool-response correlation, sequential tool batches that stop safely after unexpected execution exceptions, explicit interruption handling, desktop/browser/file/code tools, confirmation/undo safeguards, a confirmation lane reserved while an approved irreversible operation executes, plugin hash approvals, persistent memory, session summarization, Liquid Glass UI surfaces, read-only environment diagnostics, runtime microphone callback-warning feedback, and CI coverage.
 
-The repository's latest verified GitHub Actions run is **#487**, commit `c798a894f46eb7904c9c61981c96889d81621044`. All five jobs passed: Python 3.11, 3.12, 3.13, Windows regression, and provider regression. Each Python matrix job passed 343 unit/safety tests (11 expected platform/environment skips); Windows passed 343 tests (one POSIX-permission skip), Chromium/Firefox local smoke tests, environment doctor, app import, Qt window construction and 125%/150% scaling smoke tests; provider regression passed 137 checks. The TTS adapters now keep per-request voice overrides isolated across concurrent synthesis calls.
+The last fully verified baseline is GitHub Actions run **#688**, code commit `28cf04283446e380ac2634530c4cff7918eff3db`. All five jobs passed: Python 3.11, 3.12, 3.13, Windows regression and provider regression. Each Python matrix job passed 466 unit/safety tests; Windows passed 466 tests (two platform/environment skips), Chromium/Firefox offline checks, environment doctor, app import, Qt window construction and 125%/150% scaling checks; provider regression passed 158 checks with zero failures.
+
+The latest hardening adds two protections. A failed tool execution is reported as unverified, all later calls in that batch are marked not executed, and genuine cancellation is not converted into a normal tool error. Separately, a second irreversible confirmation cannot be opened while an already approved operation is still running; the confirmation lane is released when its completion/result callback returns.
+
+Microphone callback diagnostics are now part of the runtime path. Distinct PortAudio warnings, including input overflow with dropped samples, are reported once per stream in the activity log; repeated flags are deduplicated and logger failures cannot interrupt the audio callback. GitHub Actions run **#702** validated code commit `2b0d33f591b89003728d3709f3a1ec9062768f01`: **all 5 jobs passed**. Python 3.11, 3.12 and 3.13 each passed **475 tests**; Windows passed **475 tests (two platform/environment skips)** plus browser, doctor, Qt and 125%/150% layout checks; provider regression passed **158 checks with zero failures**.
+
+GitHub Actions run **#698** validated code commit `53fe6f592a2aee452f225444db889d790e9a230b` successfully: **all 5 jobs passed**. Python 3.11, 3.12 and 3.13 each passed **469 tests**; Windows passed **469 tests (two platform/environment skips)** plus Chromium/Firefox offline checks, source compilation, environment doctor, app import, Qt window construction and 125%/150% layout checks; provider regression passed **158 checks with zero failures**.
 
 A green CI run is not physical acceptance. The following remain open and must not be described as complete:
 
@@ -97,8 +103,6 @@ A green CI run is not physical acceptance. The following remain open and must no
 - Automatic voice barge-in; current interruption is explicit user-triggered cancellation.
 - A genuine custom `Hey MINDER` ONNX model. The inherited “Hey Jarvis” model must remain disabled; no wake-word datasets or personal recordings have been downloaded and no training has started.
 - Final UI polish and display review on the target PC.
-- Free Claude Code is an optional local-process bridge. FCC owns its OAuth and provider catalog; MINDER selects its models through FCC's local API after FCC is installed and configured.
-- Release packaging, upgrade/uninstall behavior, backup/migration checks and documented release artifact.
 
 ## 7. Definition of done
 
@@ -121,7 +125,7 @@ MINDER is not “100% complete” or production-ready until all of the following
 |---|---|---|
 | 1. Product foundation | MINDER identity, inherited-source attribution, Windows-first architecture, CI | Implemented; CI green |
 | 2. Provider architecture | Explicit LLM/STT/TTS selection, catalog, no silent fallback, errors/retries | Foundation implemented; live provider choice and hardware measurement pending |
-| 3. Conversation and memory | Multi-turn context, long-session summaries, persistent user-controlled memory | Automated foundations implemented; real user workflow acceptance pending |
+| 3. Conversation and memory | Multi-turn context, long-session summaries, persistent user-controlled memory | Explicit opt-in saves, inspect/update/forget tool path and validation implemented; real user workflow acceptance pending |
 | 4. Voice | PTT/VAD, STT→LLM→TTS, device handling, explicit interrupt | Synthetic regression green; physical audio and latency acceptance pending |
 | 5. Computer agency | Desktop/browser/files/code/reminders/system tools, approvals and undo | Automated safety coverage; target-PC workflow acceptance pending |
 | 6. Interface | Liquid Glass HUD, provider, memory, audio and confirmation surfaces | Qt construction and scaling smoke tests green; visual/hardware polish pending |
@@ -137,3 +141,13 @@ MINDER is an independent adaptation of Mark LVI by FatihMakes, not a clean-room 
 Before every substantial change, ask: **Does this make MINDER better at listening, understanding, remembering, safely acting on, or reporting work on the user's computer?** If not, it is not core scope.
 
 Do not optimize for a green mock test by weakening real safety. Do not replace missing functionality with claims. Do not start wake-word training or download large datasets as a substitute for completing the core assistant. Keep the central product definition intact.
+
+
+### Memory consent and controls (feature branch)
+
+- Long-term fact storage is opt-in: MINDER must not persist a personal detail merely because it appeared in conversation. The save tool description and core prompt require an explicit user instruction such as “remember this” / “guarda esto”.
+- Users can inspect stored facts by asking what MINDER remembers (local recall lookup), correct a fact by saving the replacement to the same category/key, and forget a specific fact through the new `forget_memory` tool.
+- The local `recall_memory` lookup also searches the small rolling session-summary window (kept separate from persistent facts), so prior project decisions and unresolved next steps can be recovered on demand without copying full transcripts into long-term memory.
+- Memory writes validate category, key and non-empty value. Forgetting is restricted to the six user-facing fact categories and cannot target internal session summaries.
+- The prompt prohibits storing credentials, financial account details, sensitive personal data, private transcripts and microphone recordings. This is a model/tool policy guard, not a substitute for a formal data-loss-prevention classifier.
+- Regression tests cover opt-in language, key/category validation, update-in-place, scoped forgetting and preservation of session summaries.

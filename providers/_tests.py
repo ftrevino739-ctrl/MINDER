@@ -578,6 +578,52 @@ async def test_taskgroup_and_tool_loop():
           tts.said == ["One moment.", "Chrome is open."], str(tts.said))
 
 
+async def test_local_skill_updates_preserve_conversation():
+    """Refreshing tool declarations must not recreate a local conversation."""
+    from types import SimpleNamespace
+    from providers.engine_pipeline import PipelineEngine
+
+    section("[3a] Skill updates preserve the local conversation")
+    engine = PipelineEngine(FakeLLM([]), config=Cfg())
+    engine._history.extend([
+        {"role": "user", "content": "Please remember the project context."},
+        {"role": "assistant", "content": "I have the context."},
+    ])
+    original_history = list(engine._history)
+
+    new_cfg = SimpleNamespace(
+        system_instruction="Updated MINDER instructions.",
+        tools=[{"function_declarations": [
+            {
+                "name": "open_app",
+                "description": "Opens an application.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {"app_name": {"type": "STRING"}},
+                    "required": ["app_name"],
+                },
+            },
+            {
+                "name": "new_skill",
+                "description": "A newly enabled skill.",
+                "parameters": {"type": "OBJECT", "properties": {}},
+            },
+        ]}],
+    )
+    engine.update_config(new_cfg)
+
+    check("the local conversation history survives a skill refresh",
+          engine._history == original_history, repr(engine._history))
+    check("new skill becomes available to the next request",
+          "new_skill" in engine.tool_names(), repr(engine.tool_names()))
+    check("disabled skills are removed from the next tool schema",
+          "web_search" not in engine.tool_names(), repr(engine.tool_names()))
+    check("system instructions are refreshed with the tool list",
+          engine._system == "Updated MINDER instructions.", engine._system)
+
+    await engine.close()
+
+
 async def test_full_stack_over_http():
     """The engine through the real HTTP client to a real socket."""
     from providers.engine_pipeline import PipelineEngine
@@ -727,6 +773,35 @@ def test_audio():
           audio.to_float32(b"\x00\x01\x02").size == 1)
 
 
+def test_whisper_preflight_checks_the_selected_backend():
+    """Do not advertise HEARING when the lazy local runtime is missing."""
+    from unittest.mock import patch
+    from providers import stt_whisper
+    from providers.stt_whisper import WhisperSTT
+
+    section("[27] Whisper readiness matches the selected backend")
+    local = WhisperSTT({"backend": "local"})
+    with patch.object(stt_whisper, "find_spec", return_value=None):
+        ready, detail = local.probe()
+    check("local Whisper is unavailable without faster-whisper",
+          not ready and "not installed" in detail.lower(), detail)
+
+    with patch.object(stt_whisper, "find_spec", return_value=object()):
+        ready, detail = local.probe()
+    check("local Whisper is ready when faster-whisper is installed",
+          ready and "base on cpu" in detail.lower(), detail)
+
+    cloud = WhisperSTT({
+        "backend": "api",
+        "base_url": "https://api.groq.com/openai/v1",
+        "api_key": "test-only",
+    })
+    with patch.object(stt_whisper, "find_spec", return_value=None):
+        ready, detail = cloud.probe()
+    check("the cloud STT backend does not require the local runtime",
+          ready and "first use" in detail.lower(), detail)
+
+
 async def test_failures_name_the_part():
     """Three services can fail; the log has to say which, and where."""
     from providers.engine_pipeline import PipelineEngine
@@ -773,7 +848,11 @@ async def test_failures_name_the_part():
           any("the voice failed" in l for l in logs), str(logs))
     check("the voice's address is named",
           any("elevenlabs" in l for l in logs), str(logs))
-    check("a broken voice does not stop the answer", said == "Hello.", repr(said))
+    check("a broken voice gives a clear repair hint in the status log",
+          any("written reply is still available" in l.lower()
+              and "speaking" in l.lower() for l in logs), str(logs))
+    check("voice diagnostics do not contaminate the assistant answer",
+          said == "Hello.", repr(said))
 
     logs2: list[str] = []
     from providers.llm_openai import OpenAICompatLLM
@@ -864,6 +943,77 @@ def test_a_chosen_voice_downloads_itself():
     src = inspect.getsource(tts_piper.PiperTTS._load)
     check("a missing voice is fetched, not refused",
           "download(" in src and "press TEST" not in src)
+
+
+def test_piper_voice_choices_never_fetch_on_the_ui_thread():
+    """The SPEAKING form reads a cache while Piper catalogues load in a worker."""
+    from unittest.mock import patch
+    from providers import tts_piper
+
+    section("[28] Piper voice choices do not block the UI")
+    cached = {
+        "en_US-lessac-medium": {"language": "en_US"},
+        "es_MX-claude-high": {"language": "es_MX"},
+    }
+    with (
+        patch.object(tts_piper, "_catalog", cached),
+        patch.object(tts_piper, "installed",
+                     return_value=["es_MX-claude-high"]),
+        patch.object(
+            tts_piper, "catalog",
+            side_effect=AssertionError("catalogue fetch called from UI"),
+        ),
+    ):
+        choices = tts_piper.choices_for("voice")
+
+    check("cached Piper voices are listed without a network fetch",
+          choices == ("es_MX-claude-high", "en_US-lessac-medium"),
+          repr(choices))
+    check("unrelated Piper fields do not request a voice list",
+          tts_piper.choices_for("speed") == ())
+
+
+async def test_pipeline_warmup_reports_component_failures():
+    """Optional speech setup errors are visible but do not throw away chat."""
+    from types import SimpleNamespace
+    from providers.engine_pipeline import PipelineEngine
+
+    section("[29] Speech warm-up failures are isolated and explained")
+
+    class BrokenSTT:
+        async def warmup(self, log=None):
+            raise RuntimeError("recognizer did not load")
+
+    class UnreadyTTS:
+        async def warmup(self, log=None):
+            return False
+
+    messages = []
+    engine = PipelineEngine(
+        SimpleNamespace(caps={"tools": False, "vision": False}),
+        BrokenSTT(),
+        UnreadyTTS(),
+        log=messages.append,
+    )
+    await engine.warmup()
+    check(
+        "HEARING warm-up failure disables microphone capture and keeps typed chat",
+        not engine.caps["audio_in"]
+        and any("HEARING is not ready" in m and "microphone capture is disabled" in m
+                for m in messages),
+        repr(messages),
+    )
+    check(
+        "SPEAKING false readiness leaves written replies available",
+        not engine.caps["audio_out"]
+        and any(
+            "SPEAKING is not ready" in m
+            and "written replies remain available" in m.casefold()
+            for m in messages
+        ),
+        repr(messages),
+    )
+    await engine.close()
 
 
 def test_voice_folder_is_writable():
@@ -1238,6 +1388,51 @@ def test_voices_follow_the_language():
           not _accepts_language(SystemTTS({})))
 
 
+async def test_pipeline_passes_recognised_language_to_tts():
+    """The recogniser's language must reach language-aware neural voices."""
+    from providers.engine_pipeline import PipelineEngine
+    from providers import audio as provider_audio
+
+    section("[14] The spoken language reaches TTS")
+    class STT:
+        detected_language = "es"
+
+    class LanguageAwareTTS:
+        def __init__(self):
+            self.languages = []
+        async def speak(self, text, voice="", language=""):
+            self.languages.append(language)
+            yield b"\\x00\\x00" * 240
+
+    class BasicTTS:
+        async def speak(self, text, voice=""):
+            yield b"\\x00\\x00" * 240
+
+    async def run_case(tts):
+        engine = PipelineEngine(
+            object(), stt=STT(), tts=tts, log=lambda _message: None
+        )
+        emitted = []
+        async def capture(message):
+            emitted.append(message)
+        engine._emit = capture
+        await engine._speak("Hola, ¿cómo estás?")
+        await engine.close()
+        return emitted
+
+    aware = LanguageAwareTTS()
+    emitted = await run_case(aware)
+    check("Spanish recognition is passed to a language-aware TTS",
+          aware.languages == ["es"], repr(aware.languages))
+    check("the TTS audio is emitted into the active session",
+          bool(emitted) and len(emitted) == 1)
+
+    basic = BasicTTS()
+    emitted_basic = await run_case(basic)
+    check("legacy TTS providers still work without a language argument",
+          bool(emitted_basic))
+
+
 def test_panel_settings_survive():
     """The settings panel: does what you choose come back?
 
@@ -1593,6 +1788,55 @@ def test_xkiro_model_catalog_shows_access_tiers():
           regular["mistralai/mistral-small-2603"] == "mistralai/mistral-small-2603")
 
 
+def test_openrouter_auto_requires_tool_support():
+    """Auto must never select a model that can chat but cannot operate MINDER."""
+    from providers.llm_openai import (
+        OpenAICompatLLM, _choose_openrouter_free_model,
+    )
+
+    section("[26] OpenRouter Auto requires native tool calling")
+    rows = [
+        {
+            "id": "provider/free-chat:free",
+            "supported_parameters": ["temperature"],
+            "context_length": 1_000_000,
+        },
+        {
+            "id": "provider/free-tools:free",
+            "supported_parameters": ["tools", "tool_choice"],
+            "context_length": 128_000,
+        },
+        {
+            "id": "provider/paid-tools",
+            "supported_parameters": ["tools", "tool_choice"],
+            "context_length": 2_000_000,
+        },
+    ]
+    selected = _choose_openrouter_free_model(rows)
+    check("Auto chooses a free model with native tool calling",
+          selected == "provider/free-tools:free", selected)
+    try:
+        _choose_openrouter_free_model([rows[0]])
+    except RuntimeError as exc:
+        refused = "could only chat" in str(exc).lower()
+    else:
+        refused = False
+    check("Auto refuses a free catalogue with no tool-capable model", refused)
+
+    client = OpenAICompatLLM.__new__(OpenAICompatLLM)
+    client.base = "https://openrouter.ai/api/v1"
+    client._model_rows = lambda timeout=8.0: rows
+    options = dict(client.model_options())
+    check("the model picker marks tool-capable free models",
+          "FREE" in options["provider/free-tools:free"]
+          and "TOOLS" in options["provider/free-tools:free"])
+    check("the model picker warns when a free model has no tools",
+          "NO TOOLS" in options["provider/free-chat:free"])
+    check("paid tool-capable models are not mislabeled free",
+          "PAID" in options["provider/paid-tools"]
+          and "TOOLS" in options["provider/paid-tools"])
+
+
 async def test_xkiro_tts_voice_and_audio_contract():
     """xKiro speech is optional, per-character, and returns speaker-ready PCM."""
     from providers import registry
@@ -1604,6 +1848,8 @@ async def test_xkiro_tts_voice_and_audio_contract():
     declaration = registry.get_declaration("xkiro_tts")
     check("xKiro TTS is registered as a speech provider",
           bool(declaration) and declaration.get("kind") == "tts")
+    check("xKiro voice catalogue is marked public for UI discovery",
+          bool(declaration) and declaration.get("catalogue_public") is True)
     check("xKiro TTS uses the documented speech endpoint",
           API == "https://api.xkiro.com/v1")
     from unittest.mock import patch
@@ -1666,10 +1912,12 @@ async def main() -> int:
     await test_microphone_turn_buffers_are_bounded()
     await test_spanish_ptt_turn_preserves_transcript_and_speech()
     await test_taskgroup_and_tool_loop()
+    await test_local_skill_updates_preserve_conversation()
     await test_full_stack_over_http()
     test_vision_is_asked_not_guessed()
     test_schema()
     test_audio()
+    test_whisper_preflight_checks_the_selected_backend()
     await test_failures_name_the_part()
     test_addresses()
     test_costs_nothing_when_unused()
@@ -1680,6 +1928,9 @@ async def main() -> int:
     test_reasoning_is_not_read_aloud()
     test_local_models_get_a_smaller_prompt()
     test_voices_follow_the_language()
+    await test_pipeline_passes_recognised_language_to_tts()
+    test_piper_voice_choices_never_fetch_on_the_ui_thread()
+    await test_pipeline_warmup_reports_component_failures()
     test_voice_folder_is_writable()
     test_a_chosen_voice_downloads_itself()
     # Qt panel behavior is verified separately on Windows; importing/destroying
@@ -1690,6 +1941,7 @@ async def main() -> int:
     test_coding_projects_use_minder_workspace()
     test_web_search_honors_selected_engine()
     test_xkiro_model_catalog_shows_access_tiers()
+    test_openrouter_auto_requires_tool_support()
     await test_xkiro_tts_voice_and_audio_contract()
 
     print(f"\n{'=' * 56}")
