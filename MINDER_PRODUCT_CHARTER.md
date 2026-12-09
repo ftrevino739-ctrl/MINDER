@@ -147,6 +147,7 @@ Do not optimize for a green mock test by weakening real safety. Do not replace m
 
 - Long-term fact storage is opt-in: MINDER must not persist a personal detail merely because it appeared in conversation. The save tool description and core prompt require an explicit user instruction such as “remember this” / “guarda esto”.
 - Users can inspect stored facts by asking what MINDER remembers (local recall lookup), correct a fact by saving the replacement to the same category/key, and forget a specific fact through the new `forget_memory` tool.
+- The local `recall_memory` lookup also searches the small rolling session-summary window (kept separate from persistent facts), so prior project decisions and unresolved next steps can be recovered on demand without copying full transcripts into long-term memory.
 - Memory writes validate category, key and non-empty value. Forgetting is restricted to the six user-facing fact categories and cannot target internal session summaries.
 - The prompt prohibits storing credentials, financial account details, sensitive personal data, private transcripts and microphone recordings. This is a model/tool policy guard, not a substitute for a formal data-loss-prevention classifier.
 - Regression tests cover opt-in language, key/category validation, update-in-place, scoped forgetting and preservation of session summaries.
