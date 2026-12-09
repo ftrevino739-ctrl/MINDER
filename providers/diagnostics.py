@@ -43,6 +43,89 @@ def probe_provider(registry, provider_id: str, values: dict) -> dict:
         }
 
 
+def play_tts_sample(registry, provider_id: str, values: dict,
+                    output_device: str = "") -> dict:
+    """Synthesize and play a short Spanish voice sample off the UI thread.
+
+    This tests provider synthesis, 24 kHz mono PCM conversion and the selected
+    speakers, not only credentials. Cloud services may count the short sample
+    against the user's plan.
+    """
+    import asyncio
+    import inspect
+
+    from core import audio
+    from core.audio_devices import play_pcm
+
+    sample = "Hola. Soy MINDER. Esta es una prueba de voz."
+    max_bytes = audio.SPEAKER_RATE * audio.SAMPLE_WIDTH * 8
+
+    async def collect(instance) -> bytes:
+        speak = getattr(instance, "speak", None)
+        if not callable(speak):
+            raise RuntimeError("This provider does not support speech synthesis.")
+
+        kwargs = {}
+        try:
+            if "language" in inspect.signature(speak).parameters:
+                kwargs["language"] = "es"
+        except (TypeError, ValueError):
+            pass
+
+        stream = speak(sample, **kwargs)
+        if not hasattr(stream, "__aiter__"):
+            raise RuntimeError("The voice provider did not return an audio stream.")
+
+        result = bytearray()
+        trailing = b""
+        try:
+            async for piece in stream:
+                if piece is None or piece == b"":
+                    continue
+                if not isinstance(piece, (bytes, bytearray, memoryview)):
+                    raise TypeError("The voice provider returned non-byte audio.")
+                block = trailing + bytes(piece)
+                trailing = block[-1:] if len(block) % 2 else b""
+                if trailing:
+                    block = block[:-1]
+                if not block:
+                    continue
+                room = max_bytes - len(result)
+                if room <= 0:
+                    break
+                if len(block) >= room:
+                    result.extend(block[:room])
+                    trailing = b""
+                    break
+                result.extend(block)
+        finally:
+            close = getattr(stream, "aclose", None)
+            if callable(close):
+                await close()
+
+        if trailing:
+            raise RuntimeError("The voice provider ended with an incomplete 16-bit PCM sample.")
+        if not result or not any(result):
+            raise RuntimeError("The voice provider returned no audible PCM audio.")
+        return bytes(result)
+
+    try:
+        instance = registry.build(provider_id, dict(values or {}))
+        pcm = asyncio.run(collect(instance))
+        result = play_pcm(pcm, output_device, audio.SPEAKER_RATE)
+        return {
+            "ok": bool(result.get("ok")),
+            "message": _redact(result.get("verdict"), values),
+            "vision": None,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "message": _redact(f"{type(exc).__name__}: {exc}", values),
+            "vision": None,
+        }
+
+
 def list_provider_options(registry, provider_id: str, values: dict) -> dict:
     """Fetch model/voice choices off-thread and return normalised value-label pairs."""
     try:

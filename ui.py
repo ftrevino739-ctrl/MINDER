@@ -3487,6 +3487,9 @@ class ProvidersOverlay(_HudOverlay):
 
         brow = QHBoxLayout(); brow.setSpacing(6)
         brow.addWidget(self._btn("TEST", lambda _=0, p=pid: self._test(p), C.PRI))
+        if slot == "tts":
+            brow.addWidget(self._btn(
+                "PLAY SAMPLE", lambda _=0, p=pid: self._speak_test(p), C.ACC2))
         # Not "LIST" any more: the list arrives on its own when a service is
         # chosen. This is the button for when it did not — the server was
         # starting up, or a model has just been pulled.
@@ -3786,6 +3789,34 @@ class ProvidersOverlay(_HudOverlay):
 
         threading.Thread(target=work, daemon=True,
                          name=f"provider-probe-{pid}").start()
+
+    def _speak_test(self, pid: str) -> None:
+        """Generate a short spoken sample and play it through the chosen output.
+
+        Synthesis and playback can take several seconds or make a small cloud
+        request, so both happen off the Qt thread. The regular TEST button
+        remains a credential/provider probe; this one proves the audible path.
+        """
+        import threading
+        from memory.config_manager import get_output_device
+        from providers import diagnostics
+
+        values = self._values(pid)
+        output_device = get_output_device()
+        self._say(pid, "generating a short Spanish sample and playing it…",
+                  C.TEXT_DIM)
+        generation = self._probe_generation.get(pid, 0) + 1
+        self._probe_generation[pid] = generation
+        fingerprint = self._provider_values_fingerprint(values)
+
+        def work():
+            result = diagnostics.play_tts_sample(
+                self._registry, pid, values, output_device)
+            result["fingerprint"] = fingerprint
+            self._probe_ready.emit(pid, generation, result)
+
+        threading.Thread(target=work, daemon=True,
+                         name=f"tts-sample-{pid}").start()
 
     def _on_probe_ready(self, pid: str, generation: int, result: dict) -> None:
         """Apply a worker result on the Qt thread, ignoring stale results."""

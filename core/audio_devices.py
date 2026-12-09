@@ -534,6 +534,35 @@ def play_tone(name: str, seconds: float = 0.6) -> dict:
     return {"ok": True, "verdict": "Tone played. Did you hear it?"}
 
 
+def play_pcm(pcm: bytes, name: str = "", sample_rate: int = 24000) -> dict:
+    """Play mono signed 16-bit PCM through the selected output device.
+
+    Like play_tone, this is a human confirmation test: software can verify
+    that audio was submitted to PortAudio, but it cannot hear the speaker.
+    """
+    if not isinstance(pcm, (bytes, bytearray, memoryview)) or not pcm:
+        return {"ok": False, "verdict": "The voice provider returned no audio."}
+    pcm = bytes(pcm)
+    if len(pcm) % 2:
+        return {"ok": False, "verdict": "The voice returned an incomplete 16-bit audio sample."}
+    try:
+        rate = int(sample_rate)
+        if not 8000 <= rate <= 192000:
+            raise ValueError("unsupported playback sample rate")
+        import numpy as np
+        import sounddevice as sd
+
+        samples = np.frombuffer(pcm, dtype="<i2")
+        if samples.size == 0:
+            return {"ok": False, "verdict": "The voice provider returned no audio."}
+        idx = resolve(name, "output")
+        sd.play(samples, samplerate=rate, device=idx)
+        sd.wait()
+    except Exception as e:
+        return {"ok": False, "verdict": f"The voice sample could not be played: {e}"}
+    return {"ok": True, "verdict": "Voice sample sent to the selected speakers. Did you hear it?"}
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  Output volume, so the panel can set it where the device is chosen
 # ─────────────────────────────────────────────────────────────────────────────

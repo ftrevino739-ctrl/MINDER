@@ -69,6 +69,47 @@ class ProviderDiagnosticsTests(unittest.TestCase):
         self.assertIn("[redacted]", result["message"])
         self.assertNotIn(secret, result["message"])
 
+    def test_tts_sample_synthesizes_spanish_and_uses_selected_speakers(self):
+        class FakeTTS:
+            async def speak(self, text, voice="", language=""):
+                self.text = text
+                self.language = language
+                # The first sample is deliberately split at a PCM sample boundary.
+                yield b"\x01"
+                yield b"\x00\x02\x00"
+
+        provider = FakeTTS()
+        fake_registry = type("R", (), {
+            "build": staticmethod(lambda _pid, _cfg: provider)
+        })
+        with patch("core.audio_devices.play_pcm",
+                   return_value={"ok": True, "verdict": "sample reached speakers"}) as play:
+            result = diagnostics.play_tts_sample(
+                fake_registry, "fake-tts", {"voice": "mexican-female"},
+                "Selected Speakers")
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(provider.text, "Hola. Soy MINDER. Esta es una prueba de voz.")
+        self.assertEqual(provider.language, "es")
+        play.assert_called_once_with(b"\x01\x00\x02\x00", "Selected Speakers", 24000)
+        self.assertIn("sample reached speakers", result["message"])
+
+    def test_tts_sample_never_plays_empty_or_silent_audio(self):
+        class SilentTTS:
+            async def speak(self, text, voice="", language=""):
+                yield b"\x00\x00" * 64
+
+        provider = SilentTTS()
+        fake_registry = type("R", (), {
+            "build": staticmethod(lambda _pid, _cfg: provider)
+        })
+        with patch("core.audio_devices.play_pcm") as play:
+            result = diagnostics.play_tts_sample(fake_registry, "silent-tts", {})
+
+        self.assertFalse(result["ok"])
+        self.assertIn("no audible PCM audio", result["message"])
+        play.assert_not_called()
+
     def test_provider_without_probe_is_reported_as_not_checkable(self):
         provider = object()
         fake_registry = type("R", (), {
