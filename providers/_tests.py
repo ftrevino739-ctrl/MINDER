@@ -973,7 +973,7 @@ async def test_sentences_are_spoken_before_the_model_finishes():
 
         async def speak(self, text, voice="", language=""):
             self.said.append(text)
-            yield b"\\x01\\x00" * 64
+            yield bytes([1, 0]) * 64
 
     llm, tts = LLM(), TTS()
     llm.tts = tts
