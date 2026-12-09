@@ -110,6 +110,26 @@ class ProviderDiagnosticsTests(unittest.TestCase):
         self.assertIn("no audible PCM audio", result["message"])
         play.assert_not_called()
 
+    def test_tts_sample_times_out_when_provider_never_finishes(self):
+        import asyncio
+
+        class StalledTTS:
+            async def speak(self, text, voice="", language=""):
+                await asyncio.sleep(1)
+                yield b"\\x01\\x00"
+
+        provider = StalledTTS()
+        fake_registry = type("R", (), {
+            "build": staticmethod(lambda _pid, _cfg: provider)
+        })
+        with patch.object(diagnostics, "_TTS_SAMPLE_TIMEOUT_S", 0.01):
+            with patch("core.audio_devices.play_pcm") as play:
+                result = diagnostics.play_tts_sample(fake_registry, "stalled-tts", {})
+
+        self.assertFalse(result["ok"])
+        self.assertIn("TimeoutError", result["message"])
+        play.assert_not_called()
+
     def test_provider_without_probe_is_reported_as_not_checkable(self):
         provider = object()
         fake_registry = type("R", (), {

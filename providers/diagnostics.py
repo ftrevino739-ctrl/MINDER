@@ -56,6 +56,9 @@ def play_tts_sample(registry, provider_id: str, values: dict,
     import asyncio
     import inspect
 
+    from providers import audio
+    from core.audio_devices import play_pcm
+
     sample = "Hola. Soy MINDER. Esta es una prueba de voz."
     max_bytes = audio.SPEAKER_RATE * audio.SAMPLE_WIDTH * 8
 
@@ -109,9 +112,6 @@ def play_tts_sample(registry, provider_id: str, values: dict,
         return bytes(result)
 
     try:
-        from providers import audio
-        from core.audio_devices import play_pcm
-
         instance = registry.build(provider_id, dict(values or {}))
         pcm = asyncio.run(asyncio.wait_for(
             collect(instance), timeout=_TTS_SAMPLE_TIMEOUT_S))
