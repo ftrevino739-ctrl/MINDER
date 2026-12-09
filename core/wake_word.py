@@ -1,5 +1,5 @@
 """
-Local wake-word detection for JARVIS ("Hey Jarvis").
+Local wake-word detection for MINDER.
 
 Design goals:
   • ZERO cost when the feature is off — openwakeword is imported ONLY inside
@@ -105,8 +105,11 @@ def install_and_download(logger: Callable[[str], None] = print,
 
         if not is_ready():
             return False, "installed, but the wake model could not be loaded."
-        logger("Wake word: ready.")
-        return True, "Wake word installed and ready."
+        logger(f"Wake word: ready for '{WAKE_PHRASE}'.")
+        return True, (
+            f"Pretrained wake phrase '{WAKE_PHRASE}' installed and ready. "
+            "To use Hey MINDER, install a custom model as described in WAKE_WORD.md."
+        )
     except Exception as e:
         return False, f"setup error: {e}"
 
