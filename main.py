@@ -54,7 +54,7 @@ from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
     save_session_summary, peek_last_session, consume_last_session,
     search_memory, set_trim_notifier, consume_saved_session_entries,
-    chunk_session_log,
+    chunk_session_log, remember, forget,
 )
 
 # The file-backed tools (open_app, web_search, browser_control, …) are no longer
@@ -464,12 +464,16 @@ TOOL_DECLARATIONS = [
     {
         "name": "save_memory",
         "description": (
-            "Save an important personal fact about the user to long-term memory. "
-            "Call this silently whenever the user reveals something worth remembering: "
-            "name, age, city, job, preferences, hobbies, relationships, projects, or future plans. "
-            "Do NOT call for: weather, reminders, searches, or one-time commands. "
-            "Do NOT announce that you are saving — just call it silently. "
-            "Values must be in English regardless of the conversation language."
+            "Save a fact to long-term memory ONLY when the user explicitly asks you "
+            "to remember or save it (for example, 'remember this', 'guarda esto', "
+            "'recuérdalo para la próxima'). Never save details merely because the "
+            "user mentioned them. Never save passwords, API keys, access tokens, "
+            "financial account details, health information, political beliefs, "
+            "religion, sexual life or other sensitive personal data. Do not save "
+            "private conversation transcripts or microphone recordings. A repeated "
+            "save for the same category/key updates the existing value. Preserve "
+            "the user's language where practical; do not translate facts just to "
+            "store them."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -489,6 +493,23 @@ TOOL_DECLARATIONS = [
                 "value": {"type": "STRING", "description": "Concise value in English (e.g. Fatih, pizza, older sister)"},
             },
             "required": ["category", "key", "value"]
+        }
+    },
+    {
+        "name": "forget_memory",
+        "description": (
+            "Delete a specific long-term memory entry when the user explicitly "
+            "asks you to forget it, remove it or stop remembering it. Ask one "
+            "brief question if the category/key cannot be identified safely. "
+            "Never delete all memory unless the user explicitly asks for that."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "category": {"type": "STRING", "description": "One of identity, preferences, projects, relationships, wishes, notes."},
+                "key": {"type": "STRING", "description": "Exact memory key to forget."}
+            },
+            "required": ["category", "key"]
         }
     },
     {
@@ -1628,16 +1649,25 @@ class JarvisLive:
 
         if name == "save_memory":
             category = args.get("category", "notes")
-            key      = args.get("key", "")
-            value    = args.get("value", "")
-            if key and value:
-                update_memory({category: {key: {"value": value}}})
-                print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
+            key = args.get("key", "")
+            value = args.get("value", "")
+            result = remember(key, value, category)
+            print(f"[Memory] {result}")
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
             return types.FunctionResponse(
                 id=fc.id, name=name,
-                response={"result": "ok", "silent": True}
+                response={"result": result}
+            )
+
+        if name == "forget_memory":
+            result = forget(args.get("key", ""), args.get("category", "notes"))
+            print(f"[Memory] {result}")
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return types.FunctionResponse(
+                id=fc.id, name=name,
+                response={"result": result}
             )
 
         loop   = asyncio.get_event_loop()
