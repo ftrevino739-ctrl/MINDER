@@ -480,17 +480,30 @@ def all_entries_for_ui() -> list[dict]:
 
 def remember(key: str, value: str, category: str = "notes") -> str:
     valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
+    category = str(category or "notes").strip().lower()
+    key = str(key or "").strip()
     if category not in valid:
-        category = "notes"
+        return "Not saved: invalid memory category."
+    if (not key or len(key) > 80
+            or not re.fullmatch(r"[\\w -]+", key, flags=re.UNICODE)):
+        return "Not saved: memory key is empty or invalid."
+    if not isinstance(value, str) or not value.strip():
+        return "Not saved: memory value is empty."
+    value = value.strip()
     update_memory({category: {key: {"value": value}}})
     return f"Remembered: {category}/{key} = {value}"
 
 
 def forget(key: str, category: str = "notes") -> str:
+    valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
+    category = str(category or "notes").strip().lower()
+    key = str(key or "").strip()
+    if category not in valid or not key:
+        return "Not forgotten: invalid memory category or key."
     with _lock:
         memory = load_memory()
         cat = memory.get(category, {})
-        if key in cat:
+        if isinstance(cat, dict) and key in cat:
             del cat[key]
             memory[category] = cat
             save_memory(memory)
