@@ -125,7 +125,7 @@ MINDER is not “100% complete” or production-ready until all of the following
 |---|---|---|
 | 1. Product foundation | MINDER identity, inherited-source attribution, Windows-first architecture, CI | Implemented; CI green |
 | 2. Provider architecture | Explicit LLM/STT/TTS selection, catalog, no silent fallback, errors/retries | Foundation implemented; live provider choice and hardware measurement pending |
-| 3. Conversation and memory | Multi-turn context, long-session summaries, persistent user-controlled memory | Automated foundations implemented; real user workflow acceptance pending |
+| 3. Conversation and memory | Multi-turn context, long-session summaries, persistent user-controlled memory | Automated foundations implemented; contextual follow-up contract strengthened; real user workflow acceptance pending |
 | 4. Voice | PTT/VAD, STT→LLM→TTS, device handling, explicit interrupt | Synthetic regression green; physical audio and latency acceptance pending |
 | 5. Computer agency | Desktop/browser/files/code/reminders/system tools, approvals and undo | Automated safety coverage; target-PC workflow acceptance pending |
 | 6. Interface | Liquid Glass HUD, provider, memory, audio and confirmation surfaces | Qt construction and scaling smoke tests green; visual/hardware polish pending |
