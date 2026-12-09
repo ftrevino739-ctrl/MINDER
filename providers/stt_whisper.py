@@ -186,7 +186,12 @@ class WhisperSTT:
         the assistant with no language at all.
         """
         code = code.strip().lower()
-        if not code:
+        # Warm-up deliberately transcribes silence to initialise Whisper's CPU
+        # kernels. Some model versions still attach a language guess to that
+        # empty result; accepting it would poison the first real utterance (for
+        # example, a short Spanish "Hola" could inherit an English warm-up).
+        # A language is useful only when Whisper actually produced words.
+        if not code or not text or not text.strip():
             return
         if not self.detected_language:
             self.detected_language = code
@@ -222,9 +227,10 @@ class WhisperSTT:
         # The hosted endpoint reports no confidence, so a language it names is
         # taken as it always was — but through the same door, so the first-vs-
         # switch rules stay in one place.
+        transcript = (payload.get("text") or "").strip()
         self._accept_language(
-            str(payload.get("language") or self.language or ""), 1.0, "x" * 99)
-        return (payload.get("text") or "").strip()
+            str(payload.get("language") or self.language or ""), 1.0, transcript)
+        return transcript
 
     # ── the contract ─────────────────────────────────────────────────────────
     async def transcribe(self, pcm: bytes, sample_rate: int = audio.MIC_RATE,
