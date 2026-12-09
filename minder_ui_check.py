@@ -197,6 +197,45 @@ def main() -> int:
                 raise RuntimeError("Text-command test event loop did not stop")
             loop.close()
 
+        # Restore a previously enabled wake-word preference only when the
+        # detector actually starts. A stale preference must never leave MINDER
+        # in SLEEPING with no worker listening to the microphone.
+        wake_logs = []
+        wake_states = []
+        wake_worker = object.__new__(JarvisLive)
+        wake_worker._wake_enabled = True
+        wake_worker._awake = False
+        wake_worker._wake_phrase = lambda: "Hey MINDER"
+        wake_worker._ensure_wake_detector = lambda: False
+        wake_worker.ui = SimpleNamespace(
+            set_state=wake_states.append, write_log=wake_logs.append
+        )
+        if wake_worker._restore_wake_mode():
+            raise RuntimeError("Unavailable wake detector was reported as restored")
+        if wake_worker._wake_enabled or not wake_worker._awake:
+            raise RuntimeError("Unavailable wake detector left MINDER asleep")
+        if wake_states != ["LISTENING"]:
+            raise RuntimeError(f"Wake fallback did not restore listening: {wake_states!r}")
+        if not any("disabled for this session" in line for line in wake_logs):
+            raise RuntimeError("Wake detector startup failure was not explained")
+
+        ready_logs = []
+        ready_states = []
+        ready_worker = object.__new__(JarvisLive)
+        ready_worker._wake_enabled = True
+        ready_worker._awake = True
+        ready_worker._wake_phrase = lambda: "Hey MINDER"
+        ready_worker._ensure_wake_detector = lambda: True
+        ready_worker.ui = SimpleNamespace(
+            set_state=ready_states.append, write_log=ready_logs.append
+        )
+        if not ready_worker._restore_wake_mode():
+            raise RuntimeError("A working wake detector was not restored")
+        if ready_worker._awake or ready_states != ["SLEEPING"]:
+            raise RuntimeError("Working wake detector did not enter sleeping mode")
+        if not any("Hey MINDER" in line for line in ready_logs):
+            raise RuntimeError("Active wake phrase was not reported")
+
         # Instantiate representative frosted-glass overlays without opening
         # devices, reading user memory, enabling plugins or taking any action.
         glass_panels = [
@@ -264,6 +303,7 @@ def main() -> int:
         print("[OK] Minimum/default window layouts: non-overlapping")
         print("[OK] Queued state update: delivered")
         print("[OK] Text dispatch: connected, disconnected, failed, and asleep states")
+        print("[OK] Wake restore: failure stays LISTENING; ready detector enters SLEEPING")
         print("[OK] Nine glass overlays: constructed with safe fixtures")
         print("RESULT: MINDER DESKTOP UI STARTUP PASSED")
         return 0
