@@ -52,6 +52,13 @@ class CorePromptContractTests(unittest.TestCase):
         )
         self.assertIn("A new subject or explicit correction", PROMPT)
 
+    def test_memory_requires_explicit_user_consent_and_supports_user_control(self):
+        self.assertIn("Long-term memory is opt-in.", PROMPT)
+        self.assertIn("ONLY when the user explicitly asks", PROMPT)
+        self.assertIn("use recall_memory", PROMPT)
+        self.assertIn("use forget_memory", PROMPT)
+        self.assertIn("Never store passwords, API keys, access tokens", PROMPT)
+
     def test_actions_must_be_executed_and_reported_truthfully(self):
         self.assertIn("SAYING IT IS NOT DOING IT.", PROMPT)
         self.assertIn(
