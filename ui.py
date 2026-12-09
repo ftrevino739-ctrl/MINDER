@@ -2818,6 +2818,7 @@ class ProvidersOverlay(_HudOverlay):
         self._model_requests = CatalogRequestGate()
         self._catalogue_fingerprint = catalogue_fingerprint
         self._probe_generation: dict[str, int] = {}
+        self._sample_active: set[str] = set()
         self._list_generation: dict[str, int] = {}
         for _kind in ("tts", "stt", "llm"):
             for _decl in registry.discover(_kind):
@@ -3488,8 +3489,11 @@ class ProvidersOverlay(_HudOverlay):
         brow = QHBoxLayout(); brow.setSpacing(6)
         brow.addWidget(self._btn("TEST", lambda _=0, p=pid: self._test(p), C.PRI))
         if slot == "tts":
-            brow.addWidget(self._btn(
-                "PLAY SAMPLE", lambda _=0, p=pid: self._speak_test(p), C.ACC2))
+            sample_button = self._btn(
+                "PLAY SAMPLE", lambda _=0, p=pid: self._speak_test(p), C.ACC2)
+            sample_button.setToolTip(
+                "Speak a short Spanish sample. Cloud TTS may use provider quota or credits.")
+            brow.addWidget(sample_button)
         # Not "LIST" any more: the list arrives on its own when a service is
         # chosen. This is the button for when it did not — the server was
         # starting up, or a model has just been pulled.
@@ -3801,6 +3805,9 @@ class ProvidersOverlay(_HudOverlay):
         from memory.config_manager import get_output_device
         from providers import diagnostics
 
+        if pid in self._sample_active:
+            return
+        self._sample_active.add(pid)
         values = self._values(pid)
         output_device = get_output_device()
         self._say(pid, "generating a short Spanish sample and playing it…",
@@ -3813,6 +3820,7 @@ class ProvidersOverlay(_HudOverlay):
             result = diagnostics.play_tts_sample(
                 self._registry, pid, values, output_device)
             result["fingerprint"] = fingerprint
+            result["sample_test"] = True
             self._probe_ready.emit(pid, generation, result)
 
         threading.Thread(target=work, daemon=True,
@@ -3820,6 +3828,8 @@ class ProvidersOverlay(_HudOverlay):
 
     def _on_probe_ready(self, pid: str, generation: int, result: dict) -> None:
         """Apply a worker result on the Qt thread, ignoring stale results."""
+        if result.get("sample_test"):
+            self._sample_active.discard(pid)
         if generation != self._probe_generation.get(pid):
             return
         if pid not in self._status:

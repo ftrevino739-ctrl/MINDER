@@ -54,7 +54,7 @@ def play_tts_sample(registry, provider_id: str, values: dict,
     import asyncio
     import inspect
 
-    from core import audio
+    from providers import audio
     from core.audio_devices import play_pcm
 
     sample = "Hola. Soy MINDER. Esta es una prueba de voz."

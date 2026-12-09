@@ -803,14 +803,14 @@ async def test_failures_name_the_part():
 
         async def speak(self, text, voice=""):
             # Simulate transport chunks split between the two bytes of samples.
-            yield b"\x01"
-            yield b"\x00\x02\x00"
+            yield bytes([1])
+            yield bytes([0, 2, 0])
 
     split_logs: list[str] = []
     split_said, split_audio = await run(PipelineEngine(
         LiveLLM(), tts=SplitSampleTTS(), config=Cfg(), log=split_logs.append))
     check("PCM sample bytes split across chunks are reassembled",
-          split_audio == b"\x01\x00\x02\x00", repr(split_audio))
+          split_audio == bytes([1, 0, 2, 0]), repr(split_audio))
     check("valid chunk boundaries do not report a voice error",
           not any("the voice failed" in line for line in split_logs),
           str(split_logs))
@@ -822,7 +822,7 @@ async def test_failures_name_the_part():
         base = "https://voice.example/truncated"
 
         async def speak(self, text, voice=""):
-            yield b"\x01"
+            yield bytes([1])
 
     truncated_logs: list[str] = []
     truncated_said, truncated_audio = await run(PipelineEngine(
@@ -837,13 +837,13 @@ async def test_failures_name_the_part():
     logs2: list[str] = []
     from providers.llm_openai import OpenAICompatLLM
     dead = OpenAICompatLLM({"base_url": "http://127.0.0.1:9", "model": "m"})
-    said2 = await run(PipelineEngine(dead, config=Cfg(), log=logs2.append))
+    said2, audio2 = await run(PipelineEngine(dead, config=Cfg(), log=logs2.append))
     check("an unreachable model is reported as the MODEL",
           any("the language model failed" in l for l in logs2), str(logs2))
     check("the model's address is named",
           any("127.0.0.1:9" in l for l in logs2), str(logs2))
     check("what it says out loud names the part too",
-          "language model" in said2, repr(said2))
+          "language model" in said2 and audio2 == b"", repr((said2, audio2)))
 
 
 def test_addresses():
