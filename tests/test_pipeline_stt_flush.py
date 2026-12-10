@@ -1,6 +1,7 @@
 """Regression tests for microphone flush lifecycle."""
 from __future__ import annotations
 
+import asyncio
 import unittest
 
 from providers.engine_pipeline import PipelineEngine
@@ -53,7 +54,7 @@ class PipelineSTTFlushTests(unittest.IsolatedAsyncioTestCase):
         stt = BlockingSTT()
         engine = PipelineEngine(IdleLLM(), stt=stt)
         engine._bind_loop()
-        engine._mic = [b"\\x00\\x00" * 8000]
+        engine._mic = [b"\x00\x00" * 8000]
         engine._mic_bytes = len(engine._mic[0])
 
         flush = asyncio.create_task(engine.flush_microphone())
