@@ -941,7 +941,10 @@ class PipelineEngine:
         the engine should not be the thing guessing when someone stopped
         talking.
         """
-        if self._stt is None or not self._mic:
+        # Audio callbacks can race with application shutdown. Once closed,
+        # do not start a potentially slow model/API request or emit a transcript
+        # into a receive queue whose consumer has already been stopped.
+        if self._closed or self._stt is None or not self._mic:
             return ""
         pcm, self._mic, self._mic_bytes = b"".join(self._mic), [], 0
         self._mic_limit_reported = False
