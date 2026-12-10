@@ -76,5 +76,62 @@ class PipelineSTTFlushTests(unittest.IsolatedAsyncioTestCase):
         await engine.close()
 
 
+    async def test_transient_stt_failure_retries_once_and_preserves_transcript(self):
+        class RecoveringSTT:
+            def __init__(self):
+                self.calls = 0
+                self.audio = []
+
+            async def transcribe(self, pcm, sample_rate):
+                self.calls += 1
+                self.audio.append(pcm)
+                if self.calls == 1:
+                    raise ConnectionError("temporary network disconnect")
+                return "open the browser"
+
+        stt = RecoveringSTT()
+        logs = []
+        engine = PipelineEngine(IdleLLM(), stt=stt, log=logs.append)
+        engine._mic = [b"\x00\x00" * 8000]
+        engine._mic_bytes = len(engine._mic[0])
+
+        result = await asyncio.wait_for(engine.flush_microphone(), timeout=2.0)
+
+        self.assertEqual(result, "open the browser")
+        self.assertEqual(stt.calls, 2)
+        self.assertEqual(stt.audio[0], stt.audio[1])
+        self.assertEqual(engine._history[0], {
+            "role": "user", "content": "open the browser"
+        })
+        self.assertTrue(any("retrying this utterance once" in line for line in logs))
+
+        await engine.close()
+
+    async def test_non_transient_stt_failure_is_not_retried(self):
+        class BrokenSTT:
+            def __init__(self):
+                self.calls = 0
+
+            async def transcribe(self, pcm, sample_rate):
+                self.calls += 1
+                raise RuntimeError("401 invalid API key")
+
+        stt = BrokenSTT()
+        engine = PipelineEngine(IdleLLM(), stt=stt)
+        reports = []
+        engine._report = lambda *args: reports.append(args)
+        engine._mic = [b"\x00\x00" * 8000]
+        engine._mic_bytes = len(engine._mic[0])
+
+        result = await engine.flush_microphone()
+
+        self.assertEqual(result, "")
+        self.assertEqual(stt.calls, 1)
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(engine._history, [])
+
+        await engine.close()
+
+
 if __name__ == "__main__":
     unittest.main()

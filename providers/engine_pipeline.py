@@ -756,10 +756,6 @@ class PipelineEngine:
         from . import audio as _a
 
         t0 = time.monotonic()
-        first = None
-        total = 0
-        has_signal = False
-        trailing_byte = b""
         # The language the user was heard speaking, handed to a voice that has
         # one per language. A voice that does not take the argument never sees
         # it — this is the only place that knows both halves.
@@ -767,54 +763,72 @@ class PipelineEngine:
         language = getattr(self._stt, "detected_language", "")
         if language and _accepts_language(self._tts):
             kwargs["language"] = language
-        try:
-            async for pcm in self._tts.speak(text, **kwargs):
-                if pcm is None or pcm == b"":
-                    continue
-                if not isinstance(pcm, (bytes, bytearray, memoryview)):
-                    raise TypeError(
-                        "the voice provider yielded non-byte audio; expected "
-                        "24 kHz mono 16-bit PCM"
-                    )
 
-                # Providers stream at arbitrary transport boundaries. A
-                # network packet may end between the low and high byte of one
-                # 16-bit sample, so carry that byte into the next block rather
-                # than handing an invalid frame to the speaker queue.
-                block = trailing_byte + bytes(pcm)
-                trailing_byte = block[-1:] if len(block) % 2 else b""
+        attempt = 0
+        while True:
+            first = None
+            total = 0
+            has_signal = False
+            trailing_byte = b""
+            try:
+                async for pcm in self._tts.speak(text, **kwargs):
+                    if pcm is None or pcm == b"":
+                        continue
+                    if not isinstance(pcm, (bytes, bytearray, memoryview)):
+                        raise TypeError(
+                            "the voice provider yielded non-byte audio; expected "
+                            "24 kHz mono 16-bit PCM"
+                        )
+
+                    # Providers stream at arbitrary transport boundaries. A
+                    # network packet may end between the low and high byte of
+                    # one 16-bit sample, so carry that byte into the next block.
+                    block = trailing_byte + bytes(pcm)
+                    trailing_byte = block[-1:] if len(block) % 2 else b""
+                    if trailing_byte:
+                        block = block[:-1]
+                    if not block:
+                        continue
+
+                    if first is None:
+                        first = time.monotonic() - t0
+                    total += len(block)
+                    has_signal = has_signal or any(block)
+                    await self._emit(Msg.audio(block))
+
                 if trailing_byte:
-                    block = block[:-1]
-                if not block:
+                    raise RuntimeError(
+                        "the voice provider ended with an incomplete 16-bit PCM sample"
+                    )
+                if total == 0 or not has_signal:
+                    raise RuntimeError(
+                        "the voice provider returned no audible PCM audio"
+                    )
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                # Retrying after audio reached the speaker would repeat the
+                # beginning of a sentence. Retry only a transient failure that
+                # happened before the first complete PCM sample was emitted.
+                if (attempt == 0 and total == 0
+                        and _is_transient_provider_error(e)):
+                    attempt = 1
+                    try:
+                        self._log(
+                            "SYS: Voice connection interrupted before audio; "
+                            "retrying synthesis once."
+                        )
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.25)
                     continue
 
-                if first is None:
-                    first = time.monotonic() - t0
-                total += len(block)
-                has_signal = has_signal or any(block)
-                await self._emit(Msg.audio(block))
-
-            if trailing_byte:
-                raise RuntimeError(
-                    "the voice provider ended with an incomplete 16-bit PCM sample"
-                )
-            if total == 0 or not has_signal:
-                raise RuntimeError(
-                    "the voice provider returned no audible PCM audio"
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            # Speech failing is NOT the model failing, and saying so was wrong
-            # in a way that cost real time: with a broken voice the assistant
-            # reported "I could not reach the model", which sent the search to
-            # the language model — the one part that was working.
-            #
-            # A provider can also finish successfully while yielding no audio,
-            # or return malformed PCM. Treat both as voice failures so a silent
-            # answer is never mistaken for a successful spoken response.
-            self._report("the voice", self._tts, e)
-            return
+                # Speech failing is NOT the model failing. Keep the answer text
+                # and turn completion intact, and identify the voice as the
+                # failed component rather than blaming the language model.
+                self._report("the voice", self._tts, e)
+                return
 
         # Accumulated rather than assigned: a turn that calls a tool speaks
         # twice, and the report should show what the voice cost for the whole
@@ -967,8 +981,27 @@ class PipelineEngine:
         except Exception as e:
             if self._closed or speech_epoch != self._speech_epoch:
                 return ""
-            self._report("speech recognition", self._stt, e)
-            return ""
+            if _is_transient_provider_error(e):
+                try:
+                    self._log(
+                        "SYS: Speech recognition connection interrupted; "
+                        "retrying this utterance once."
+                    )
+                except Exception:
+                    pass
+                await asyncio.sleep(0.25)
+                if self._closed or speech_epoch != self._speech_epoch:
+                    return ""
+                try:
+                    text = (await self._stt.transcribe(pcm, sample_rate)).strip()
+                except Exception as retry_error:
+                    if self._closed or speech_epoch != self._speech_epoch:
+                        return ""
+                    self._report("speech recognition", self._stt, retry_error)
+                    return ""
+            else:
+                self._report("speech recognition", self._stt, e)
+                return ""
         # The user may have pressed interrupt while Whisper or a hosted STT
         # request was awaiting its result. Do not let that late transcript
         # enter history or start a fresh generation after the stop signal.
@@ -1278,6 +1311,33 @@ def _failure_line(what: str, exc: Exception) -> str:
         return (f"I could not reach {what}. It looks like the server is not "
                 f"running or the address is wrong — the details are in the log.")
     return f"Something went wrong with {what}. The details are in the log."
+
+
+def _is_transient_provider_error(exc: Exception) -> bool:
+    """Only retry failures that may clear without changing configuration.
+
+    Authentication, malformed PCM, missing executables and invalid settings are
+    not transient. Network timeouts/disconnects and selected server-side HTTP
+    responses are; the callers still cap retries at one.
+    """
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+
+    name = type(exc).__name__.lower()
+    if name in {
+        "connecterror", "connecttimeout", "readtimeout", "writetimeout",
+        "pooltimeout", "networkerror", "readerror", "writeerror",
+        "remoteprotocolerror",
+    }:
+        return True
+
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is None:
+        match = re.match(r"^\s*(?:HTTP\s*)?(408|425|500|502|503|504)\b",
+                         str(exc), flags=re.IGNORECASE)
+        status = int(match.group(1)) if match else None
+    return status in {408, 425, 500, 502, 503, 504}
 
 
 def _pcm_of(audio: Any) -> bytes:
