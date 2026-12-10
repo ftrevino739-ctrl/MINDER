@@ -382,6 +382,11 @@ class PipelineEngine:
             return
 
         if not self._vad_started:
+            # A quiet frame before speech starts separates two noise bursts.
+            # Do not add their durations together: otherwise several clicks or
+            # coughs, spread across a long pause, eventually cross the minimum
+            # speech threshold and create a phantom user turn.
+            self._vad_speech_ms = 0.0
             # Nothing said yet. Do not let a long quiet stretch accumulate into
             # a buffer that will be transcribed as silence — keep only enough to
             # carry the leading consonant of whatever comes next.
