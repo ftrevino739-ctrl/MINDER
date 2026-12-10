@@ -68,7 +68,9 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   provider-regression:
-    runs-on: ubuntu-latest
+    # Keep the Qt system-library package names stable; ubuntu-latest has
+    # moved to a newer image whose apt sources did not expose these packages.
+    runs-on: ubuntu-24.04
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
