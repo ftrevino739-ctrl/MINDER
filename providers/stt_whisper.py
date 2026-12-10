@@ -82,7 +82,11 @@ class WhisperSTT:
         self.backend = (cfg.get("backend") or "local").strip().lower()
         self.model_name = (cfg.get("model") or DEFAULT_MODEL).strip()
         self.device = (cfg.get("device") or "cpu").strip().lower()
-        self.language = (cfg.get("language") or "").strip()
+        language = (cfg.get("language") or "").strip()
+        # Provider settings expose "auto" as a human-readable choice. Whisper's
+        # API expects either a real ISO language code or None; forwarding the
+        # literal "auto" makes faster-whisper reject every transcription.
+        self.language = "" if language.lower() in {"auto", "automatic", "detect"} else language
         self.base_url = (cfg.get("base_url") or "").strip()
         self.api_key = (cfg.get("api_key") or "").strip()
         self.download_root = (cfg.get("download_root") or "").strip() or None

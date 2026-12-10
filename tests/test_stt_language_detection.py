@@ -10,6 +10,16 @@ class WhisperLanguageDetectionTests(unittest.TestCase):
     def make_provider(self) -> WhisperSTT:
         return WhisperSTT({"backend": "local", "model": "tiny"})
 
+    def test_auto_language_setting_is_passed_as_detection_not_literal_auto(self):
+        for value in ("auto", "AUTO", "automatic", "detect", ""):
+            with self.subTest(value=value):
+                provider = WhisperSTT({"backend": "local", "language": value})
+                self.assertEqual(provider.language, "")
+
+    def test_explicit_language_code_is_preserved(self):
+        provider = WhisperSTT({"backend": "local", "language": "es"})
+        self.assertEqual(provider.language, "es")
+
     def test_empty_warmup_result_does_not_lock_in_a_language(self):
         provider = self.make_provider()
         # Whisper can return language metadata for silent warm-up audio.
