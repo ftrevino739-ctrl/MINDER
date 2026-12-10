@@ -169,6 +169,8 @@ class PipelineEngine:
         self._mic: list[bytes] = []
         self._mic_bytes = 0
         self._mic_limit_reported = False
+        # Invalidates an STT request that finishes after the user interrupts.
+        self._speech_epoch = 0
         # Turn detection state. `auto_turn` is off unless something switches it
         # on, so push-to-talk keeps behaving exactly as it does today.
         self.auto_turn = False
@@ -547,6 +549,13 @@ class PipelineEngine:
         """Cancel provider work and close the current UI turn on its loop."""
         if self._closed:
             return
+        # An STT request runs independently of model generation. If it finishes
+        # after this interrupt, its old transcript must not become a new turn.
+        self._speech_epoch += 1
+        self._mic.clear()
+        self._mic_bytes = 0
+        self._mic_limit_reported = False
+        self._reset_vad()
         if self._gen and not self._gen.done():
             self._gen.cancel()
         # Tools already dispatched are not force-killed, but their eventual
@@ -946,6 +955,7 @@ class PipelineEngine:
         # into a receive queue whose consumer has already been stopped.
         if self._closed or self._stt is None or not self._mic:
             return ""
+        speech_epoch = self._speech_epoch
         pcm, self._mic, self._mic_bytes = b"".join(self._mic), [], 0
         self._mic_limit_reported = False
         from . import audio as _a
@@ -955,7 +965,14 @@ class PipelineEngine:
         try:
             text = (await self._stt.transcribe(pcm, sample_rate)).strip()
         except Exception as e:
+            if self._closed or speech_epoch != self._speech_epoch:
+                return ""
             self._report("speech recognition", self._stt, e)
+            return ""
+        # The user may have pressed interrupt while Whisper or a hosted STT
+        # request was awaiting its result. Do not let that late transcript
+        # enter history or start a fresh generation after the stop signal.
+        if self._closed or speech_epoch != self._speech_epoch:
             return ""
         self._timing["stt"] = time.monotonic() - t0
         if text:
