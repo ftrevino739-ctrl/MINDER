@@ -25,8 +25,7 @@ class ElevenLabsFormatFallbackTests(unittest.IsolatedAsyncioTestCase):
         fake_httpx = types.SimpleNamespace(
             AsyncClient=lambda **_kwargs: _FakeAsyncClient()
         )
-        with patch.dict(sys.modules, {"httpx": fake_httpx}), \\
-             patch.object(provider, "_emit", side_effect=emit):
+        with patch.dict(sys.modules, {"httpx": fake_httpx}), patch.object(provider, "_emit", side_effect=emit):
             return [piece async for piece in provider.speak("Hello there.")]
 
     async def test_unsupported_pcm_format_falls_back_to_mp3_once(self):
