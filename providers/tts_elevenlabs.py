@@ -113,21 +113,27 @@ class ElevenLabsTTS:
 
         async with httpx.AsyncClient(timeout=60.0) as cl:
             fmt = self._format or _PCM
+            emitted = False
             try:
                 async for piece in self._emit(cl, text, fmt, selected_voice):
-                    yield piece
+                    if piece:
+                        emitted = True
+                        yield piece
                 self._format = fmt
                 return
             except _HttpError as e:
-                # 422 on the PCM request is the tier refusing the format, not a
-                # bad voice or a bad key. Learn it once and never ask again.
-                if fmt == _PCM and e.status in (400, 401, 422):
-                    self._format = _MP3
-                else:
+                # Only a response that explicitly names the PCM/format limit
+                # can select MP3. Authentication, invalid voices and other
+                # request errors must remain visible as errors.
+                if (fmt != _PCM or emitted or not _pcm_format_rejected(e)):
                     raise RuntimeError(f"{e.status} {_message(e.body)}") from None
 
+            # Do not remember MP3 until the fallback completed successfully.
+            # A failed fallback must not silently change the next request.
             async for piece in self._emit(cl, text, _MP3, selected_voice):
-                yield piece
+                if piece:
+                    yield piece
+            self._format = _MP3
 
     async def _emit(self, cl, text: str, fmt: str,
                     voice_id: str) -> AsyncIterator[bytes]:
@@ -193,6 +199,22 @@ def _num(value, default: float) -> float:
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+def _pcm_format_rejected(error: _HttpError) -> bool:
+    """Whether the response specifically rejects PCM output format.
+
+    A generic 400/422 may mean an invalid voice or payload, and 401 is always
+    an authentication failure. Do not mask those errors with a second request.
+    """
+    if error.status not in (400, 422):
+        return False
+    body = (error.body or "").lower()
+    return any(marker in body for marker in (
+        "pcm", "output_format", "output format", "response_format",
+        "response format", "unsupported format", "format is not supported",
+        "format not supported",
+    ))
 
 
 def _message(body: str) -> str:
