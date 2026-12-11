@@ -94,5 +94,49 @@ class PipelineTTSRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await engine.close()
 
 
+    async def test_text_reply_and_turn_end_survive_tts_failure(self):
+        class ReplyLLM:
+            caps = {"tools": False, "vision": False, "tool_format": None}
+
+            async def chat(self, messages, tools=None, *, stream=True):
+                yield {"text": "The browser is ready."}
+
+        class BrokenTTS:
+            async def speak(self, text, **kwargs):
+                raise RuntimeError("voice provider unavailable")
+                yield b""
+
+        engine = PipelineEngine(ReplyLLM(), tts=BrokenTTS())
+        reports = []
+        engine._report = lambda *args: reports.append(args)
+        engine._history = [{"role": "user", "content": "Is the browser ready?"}]
+
+        await engine._generate()
+
+        messages = []
+        while not engine._queue.empty():
+            messages.append(engine._queue.get_nowait())
+        spoken_text = [
+            message.server_content.output_transcription.text
+            for message in messages
+            if message.server_content
+            and message.server_content.output_transcription
+        ]
+        turn_ends = [
+            message for message in messages
+            if message.server_content and message.server_content.turn_complete
+        ]
+
+        self.assertEqual(spoken_text, ["The browser is ready."])
+        self.assertEqual(len(turn_ends), 1)
+        self.assertEqual(engine._history[-1], {
+            "role": "assistant", "content": "The browser is ready."
+        })
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0][0], "the voice")
+
+        await engine.close()
+
+
 if __name__ == "__main__":
     unittest.main()
