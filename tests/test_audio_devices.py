@@ -89,6 +89,21 @@ class AudioDeviceRegressionTests(unittest.TestCase):
         self.assertEqual(audio_devices._RATES, {"input": 22050, "output": 44100})
         self.assertIsNone(audio_devices._cache)
 
+    def test_refresh_invalidates_failed_transport_probe_and_host_api_choice(self):
+        audio_devices._cache = {"input": ["stale mic"], "output": ["stale speakers"]}
+        audio_devices._probe_results[("wasapi", "input")] = False
+        audio_devices._chosen_api["input"] = "wasapi"
+
+        with patch.object(audio_devices, "_query", return_value={
+            "input": ["Reconnected USB microphone"], "output": ["Speakers"]
+        }) as query:
+            devices = audio_devices.list_devices("input", refresh=True)
+
+        self.assertEqual(devices, ["Reconnected USB microphone"])
+        self.assertNotIn(("wasapi", "input"), audio_devices._probe_results)
+        self.assertIsNone(audio_devices._chosen_api["input"])
+        query.assert_called_once_with()
+
     def test_input_transport_probe_uses_the_callback_stream_used_by_the_app(self):
         streams = []
 

@@ -335,8 +335,18 @@ def prefetch() -> None:
 
 def list_devices(kind: str, refresh: bool = False) -> list[str]:
     """Device names for 'input' or 'output'. Falls back to a synchronous query
-    if the prefetch has not landed yet — correctness over the cache."""
+    if the prefetch has not landed yet — correctness over the cache.
+
+    A refresh also invalidates host-API transport probes. A probe can fail while
+    a USB headset is being unplugged/reconnected; keeping that negative result
+    forever would hide the API even after the device comes back.
+    """
     global _cache
+    if refresh:
+        # Device topology may have changed. Re-measure instead of preserving a
+        # transient "unusable" result from the previous enumeration.
+        _probe_results.clear()
+        _chosen_api.update({"input": None, "output": None})
     with _cache_lock:
         cached = None if refresh else _cache
     if cached is None:
