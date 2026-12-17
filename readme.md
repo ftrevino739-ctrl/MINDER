@@ -51,7 +51,7 @@ The setup script installs the dependencies listed in `requirements.txt` and atte
 .\.venv\Scripts\python.exe -m playwright install chromium firefox
 ```
 
-Do not put API keys in source files or commits. Runtime configuration is stored locally in `config/api_keys.json`; keep that file private.
+Do not put API keys in source files or commits. Runtime configuration is stored locally in `config/api_keys.json`. When the operating system has a supported credential vault (Windows Credential Manager, macOS Keychain, or Linux Secret Service/KWallet), MINDER stores API secrets there and keeps only a reference in the config file. Without that vault, the file remains permission-restricted JSON, not encrypted storage. `python minder_doctor.py` reports which of the two is active and never prints secret values.
 
 ## Configure the assistant
 
@@ -77,7 +77,8 @@ A model worth checking first is **Mistral Small 4** (`mistralai/mistral-small-26
 - Coding jobs use the separately selected CODING provider when configured; otherwise they use the active pipeline LLM. The coding provider is called provider-only.
 - In provider mode, MINDER's web-search action uses the DuckDuckGo path and does not contact Gemini for grounding. Gemini-grounded search is available only after the user explicitly selects Gemini Live.
 - Gemini Live is used only after the user explicitly selects that engine and configures its credentials.
-- The bundled wake-word model still recognises **“Hey Jarvis”**. Keep wake-word detection disabled until a genuine MINDER wake-word model is available.
+- The bundled wake-word model still recognises **“Hey Jarvis”**. Keep wake-word detection disabled until a genuine MINDER wake-word model is available. There is no `hey_minder.onnx` in this repository, and no wake-word training has been run.
+- **Automatic interruption** (Controls → INTERRUPT) is off by default. When enabled, MINDER can stop speaking if the echo guard hears a different sustained voice. That depends on the room and speakers. It is not a certified microphone test. Push-to-talk and the stop control still work with it off.
 
 ### Third-party plugins
 

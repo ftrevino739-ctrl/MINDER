@@ -1563,11 +1563,18 @@ def test_first_run_setup_overlay():
                 )
                 UI.MainWindow._on_setup_done(fake_window, "", "windows")
                 saved = json.loads(CM.CONFIG_FILE.read_text(encoding="utf-8"))
+                from memory.credential_vault import as_secret, is_reference
+                stored = saved.get("providers", {}).get("creds", {}).get(
+                    "openai_compat@groq", {})
+                stored_key = stored.get("api_key")
+                resolved_key = as_secret(stored_key) if is_reference(stored_key) else stored_key
+                disk = CM.CONFIG_FILE.read_text(encoding="utf-8")
+                sealed = is_reference(stored_key) and "test-secret" not in disk
+                plaintext = stored_key == "test-secret"
                 check("first-run preserves LLM credentials and model",
-                      saved.get("providers", {}).get("creds", {}).get(
-                          "openai_compat@groq", {}).get("api_key") == "test-secret"
-                      and saved.get("providers", {}).get("creds", {}).get(
-                          "openai_compat@groq", {}).get("model") == "test-model")
+                      resolved_key == "test-secret"
+                      and stored.get("model") == "test-model"
+                      and (sealed or plaintext))
                 check("first-run preserves provider slots and user name",
                       saved.get("providers", {}).get("pipeline", {}).get("llm") == "openai_compat@groq"
                       and saved.get("user_name") == "local-user")

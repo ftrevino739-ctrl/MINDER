@@ -323,16 +323,26 @@ def _cooling(model: str) -> bool:
 
 
 def api_key(refresh: bool = False) -> str:
-    """The Gemini key from config/api_keys.json. Cached; never raises."""
+    """The Gemini key from local configuration. Cached; never raises.
+
+    Vault references are resolved by the config manager. A missing vault or a
+    missing key returns an empty string and does not fall back to another
+    provider.
+    """
     global _cached_key
     with _key_lock:
         if _cached_key is not None and not refresh:
             return _cached_key
         try:
-            data = json.loads(_KEY_FILE.read_text(encoding="utf-8"))
-            _cached_key = str(data.get("gemini_api_key") or "")
+            from memory.config_manager import get_gemini_key
+            _cached_key = str(get_gemini_key() or "")
         except Exception:
-            _cached_key = ""
+            try:
+                data = json.loads(_KEY_FILE.read_text(encoding="utf-8"))
+                raw = data.get("gemini_api_key") or ""
+                _cached_key = raw if isinstance(raw, str) else ""
+            except Exception:
+                _cached_key = ""
         return _cached_key
 
 

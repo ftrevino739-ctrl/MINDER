@@ -84,6 +84,7 @@ from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
 from core                      import audio_devices
 from core.action_loader        import discover_actions
+from core.barge_in              import BargeInTracker
 from core.echo                 import EchoGuard
 from core.viseme               import VisemeStream
 from core.wake_word            import (
@@ -328,8 +329,11 @@ def _render_prompt(template: str, values: dict) -> str:
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    try:
+        from memory.config_manager import get_gemini_key
+        return str(get_gemini_key() or "")
+    except Exception:
+        return ""
 
 
 def _load_system_prompt() -> str:
@@ -622,6 +626,13 @@ class JarvisLive:
         self._ptt                  = None    # core.hotkey.PushToTalk
         self._out_level            = 0.0     # level of the audio being played right now
         self._echo                 = EchoGuard()
+        try:
+            from memory.config_manager import get_barge_in_enabled
+            _barge_on = bool(get_barge_in_enabled())
+        except Exception:
+            _barge_on = False
+        self._barge                = BargeInTracker(self._echo, enabled=_barge_on)
+        self._barge_logged         = False
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
         # speaking flag drops. Streaming the microphone during that gap is how an
@@ -639,6 +650,7 @@ class JarvisLive:
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_barge_in       = self.set_barge_in
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
         self._reconnect_event: asyncio.Event | None = None
@@ -1208,6 +1220,36 @@ class JarvisLive:
         except Exception:
             pass
 
+    def set_barge_in(self, enabled: bool) -> None:
+        """Enable or disable automatic interruption. The room still decides quality."""
+        self._barge.set_enabled(bool(enabled))
+        engine = self._engine
+        if engine is not None:
+            try:
+                engine.caps["barge_in"] = bool(enabled)
+            except Exception:
+                pass
+        try:
+            if enabled:
+                self.ui.write_log(
+                    "SYS: Automatic interruption is on. MINDER stops speaking "
+                    "only after a different voice holds through the echo guard. "
+                    "This is not certified on your speakers — turn it off if it "
+                    "cuts itself off."
+                )
+            else:
+                self.ui.write_log(
+                    "SYS: Automatic interruption is off. Use stop or push-to-talk."
+                )
+        except Exception:
+            pass
+
+    def _barge_interrupt(self) -> None:
+        """Audio-thread requests land here, on the session loop, at most once."""
+        if self._interrupted:
+            return
+        self.interrupt()
+
     def interrupt(self) -> None:
         """Stop MINDER mid-speech: drain queued audio and open mic immediately."""
         with self._tool_dispatch_lock:
@@ -1684,14 +1726,18 @@ class JarvisLive:
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
-                # Nothing is streamed while MINDER talks.
-                #
-                # Interrupting by voice used to live here: `EchoGuard` can pick a
-                # user out from under our own echo, and `core/echo.py` still does
-                # that for the tail below. Re-enabling is small — classify each
-                # block here and call interrupt() after `required_blocks` of
-                # agreement — but it depends on the listener's room, so it stays
-                # out until it can be tried on real hardware.
+                # The microphone is not streamed while MINDER talks. Automatic
+                # interruption is opt-in: EchoGuard must already have a picture
+                # of this reply, and several consecutive blocks must be a
+                # different voice. The callback only schedules the stop; it does
+                # not drain audio or touch Qt widgets.
+                try:
+                    if self._barge.observe(indata, SEND_SAMPLE_RATE, _pcm_level(indata)):
+                        loop = self._loop
+                        if loop is not None:
+                            loop.call_soon_threadsafe(self._barge_interrupt)
+                except Exception:
+                    pass
                 return
 
             # ── Echo tail ────────────────────────────────────────────────────
@@ -2614,6 +2660,7 @@ class JarvisLive:
         # engine finds it in the audio. With push-to-talk the key release is the
         # signal and the detector stays out of the way.
         engine.auto_turn = not self._ptt_enabled
+        engine.caps["barge_in"] = bool(self._barge.enabled)
         self._engine = engine
         try:
             yield engine
@@ -2644,6 +2691,14 @@ class JarvisLive:
         # Enumerate audio devices off-thread. The settings drawer must never pay
         # for host-API enumeration on the Qt thread.
         audio_devices.prefetch()
+
+        if self._barge.enabled and not self._barge_logged:
+            self._barge_logged = True
+            self.ui.write_log(
+                "SYS: Automatic interruption is enabled. It is not a hardware "
+                "acceptance test — turn it off in Controls if the room makes "
+                "MINDER stop talking on its own."
+            )
 
         # Start dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography)
         try:

@@ -71,6 +71,15 @@ def _provider_report() -> None:
 
         if mode == "gemini":
             _line("INFO", "Gemini Live", "explicitly selected; credential value is never displayed")
+        try:
+            from memory.credential_vault import vault_status
+            status = vault_status()
+            storage = "OS credential vault" if status.get("active") else "config file permissions only"
+            backend = str(status.get("backend") or "").strip()
+            detail = storage if not backend else f"{storage} ({backend})"
+            _line("OK" if status.get("active") else "WARN", "Credential storage", detail)
+        except Exception as exc:
+            _line("WARN", "Credential storage", f"could not inspect: {type(exc).__name__}")
     except Exception as exc:
         _line("WARN", "Provider configuration", f"could not inspect safely: {type(exc).__name__}: {exc}")
 

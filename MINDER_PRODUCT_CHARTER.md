@@ -94,7 +94,7 @@ A green CI run is not physical acceptance. The following remain open and must no
 - Actual microphone, speaker, device switching, Spanish transcription, chosen voice, end-to-end latency and long-session stability.
 - Real provider/model/voice selection based on current cost, availability, tool calling, vision and measured latency.
 - Real desktop/browser/file workflows on the user's machine, including native dialogs and approval/undo behavior.
-- Automatic voice barge-in; current interruption is explicit user-triggered cancellation.
+- Automatic voice barge-in is implemented as an opt-in control (off by default) that uses the existing echo guard. It is not certified on the target PC; explicit stop and push-to-talk remain the reliable interruption paths.
 - A genuine custom `Hey MINDER` ONNX model. The inherited “Hey Jarvis” model must remain disabled; no wake-word datasets or personal recordings have been downloaded and no training has started.
 - Final UI polish and display review on the target PC.
 - Free Claude Code is an optional local-process bridge. FCC owns its OAuth and provider catalog; MINDER selects its models through FCC's local API after FCC is installed and configured.

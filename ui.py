@@ -4714,6 +4714,7 @@ class MainWindow(QMainWindow):
         self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
         self.on_wake_manual    = None   # callable: () -> None — manual sleep/wake
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
+        self.on_barge_in       = None   # callable: (enable: bool) -> None
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self._muted            = False
@@ -6061,6 +6062,10 @@ class MainWindow(QMainWindow):
         self._ptt_btn.clicked.connect(self._toggle_ptt)
         self._refresh_talk_btns()
 
+        self._barge_btn = _row(QPushButton())
+        self._barge_btn.clicked.connect(self._toggle_barge_in)
+        self._refresh_barge_btn()
+
         self._hud_btn = _row(QPushButton())
         self._hud_btn.clicked.connect(self._toggle_hud_style)
         self._refresh_hud_btn()
@@ -6100,6 +6105,7 @@ class MainWindow(QMainWindow):
             self._close_setup()
             self._refresh_wake_btns()   # cheap now: the state was warmed at boot
             self._position_ctrl_drawer()
+            self._refresh_barge_btn()
             self._ctrl_drawer.show()
             self._ctrl_drawer.raise_()
         else:
@@ -7015,6 +7021,51 @@ class MainWindow(QMainWindow):
             "while you are not holding it." if ptt
             else "Hold a key to talk instead of streaming the mic continuously.")
 
+    def _refresh_barge_btn(self):
+        if not hasattr(self, "_barge_btn"):
+            return
+        from memory.config_manager import get_barge_in_enabled
+        enabled = bool(get_barge_in_enabled())
+        _on = f"""
+            QPushButton {{ background: #001a08; color: {C.GREEN};
+                border: 1px solid {C.GREEN_D}; border-radius: 12px;
+                text-align: left; padding: 0 8px; }}
+            QPushButton:hover {{ background: #002010; }}"""
+        _off = f"""
+            QPushButton {{ background: transparent; color: {C.TEXT_DIM};
+                border: 1px solid {C.BORDER}; border-radius: 12px;
+                text-align: left; padding: 0 8px; }}
+            QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"""
+        self._barge_btn.setText("  INTERRUPT: ON" if enabled else "  INTERRUPT: OFF")
+        self._barge_btn.setStyleSheet(_on if enabled else _off)
+        self._barge_btn.setToolTip(
+            "Experimental. While MINDER is speaking, a different sustained voice "
+            "stops the reply. Off by default because rooms and speakers differ, "
+            "and this has not been certified on the target PC."
+            if not enabled else
+            "On. MINDER stops speaking when the echo guard hears another voice. "
+            "Turn this off if it interrupts itself."
+        )
+
+    def _toggle_barge_in(self):
+        from memory.config_manager import get_barge_in_enabled, save_barge_in_enabled
+        want = not get_barge_in_enabled()
+        save_barge_in_enabled(want)
+        callback = getattr(self, "on_barge_in", None)
+        if callback:
+            try:
+                callback(want)
+            except Exception as exc:
+                self._log.append_log(f"ERR: Automatic interruption failed — {exc}")
+                save_barge_in_enabled(False)
+                want = False
+        self._refresh_barge_btn()
+        if not callback:
+            self._log.append_log(
+                "SYS: Automatic interruption "
+                + ("will apply on the next session." if want else "is off.")
+            )
+
 
     def _refresh_hud_btn(self):
         from memory.config_manager import get_hud_style
@@ -7246,12 +7297,13 @@ class MainWindow(QMainWindow):
                 voice_changed = True
 
         try:
+            from memory.config_manager import save_config
             data = _read_full_config()
             data["assistant_name"] = self._assistant_name
             data["user_name"] = user_name.strip()
             if ui_color:
                 data["ui_color"] = ui_color.strip().lower()
-            API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+            save_config(data)
             self._log.append_log(f"SYS: Identity updated — {display}")
             if color_changed:
                 self._log.append_log(f"SYS: UI colour applied — {ui_color}")
@@ -7487,21 +7539,12 @@ class MainWindow(QMainWindow):
         self._overlay = ov
 
     def _on_setup_done(self, key: str, os_name: str):
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        data = {}
-        if API_FILE.exists():
-            try:
-                loaded = json.loads(API_FILE.read_text(encoding="utf-8"))
-                data = loaded if isinstance(loaded, dict) else {}
-            except Exception:
-                data = {}
+        from memory.config_manager import save_config
+        data = _read_full_config()
         if key.strip():
             data["gemini_api_key"] = key.strip()
         data["os_system"] = os_name
-        API_FILE.write_text(
-            json.dumps(data, indent=4),
-            encoding="utf-8",
-        )
+        save_config(data)
         self._ready = True
         if self._overlay:
             self._overlay.hide()
@@ -7726,6 +7769,14 @@ class JarvisUI:
     @on_push_to_talk.setter
     def on_push_to_talk(self, cb):
         self._win.on_push_to_talk = cb
+
+    @property
+    def on_barge_in(self):
+        return self._win.on_barge_in
+
+    @on_barge_in.setter
+    def on_barge_in(self, cb):
+        self._win.on_barge_in = cb
 
     def push_visemes(self, frames, hop: float, at: float) -> None:
         """Thread-safe: post a schedule of (level, openness, width) mouth frames

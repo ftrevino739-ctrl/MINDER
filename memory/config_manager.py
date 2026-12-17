@@ -24,15 +24,29 @@ def ensure_config_dir() -> None:
             pass
 
 
+def _read_raw_config() -> dict:
+    """Read api_keys.json without resolving credential-vault references."""
+    if not CONFIG_FILE.exists():
+        return {}
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _write_config(data: dict, indent: int = 4) -> None:
     """Atomically persist configuration and restrict POSIX file permissions.
 
-    This reduces accidental disclosure and protects against truncated JSON if
-    the process exits during a write. It is not encryption: users should still
-    protect their OS account and backups.
+    When a supported OS credential vault is active, secret fields are moved
+    there and the file stores only a reference. Without a vault this remains
+    a permission-restricted JSON file, not encryption.
     """
+    from memory.credential_vault import protect_for_disk
+
+    stored = protect_for_disk(data, _read_raw_config())
     ensure_config_dir()
-    payload = json.dumps(data, indent=indent) + "\n"
+    payload = json.dumps(stored, indent=indent) + "\n"
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -59,31 +73,39 @@ def _write_config(data: dict, indent: int = 4) -> None:
 def config_exists() -> bool:
     return CONFIG_FILE.exists()
 
+
+def save_config(data: dict) -> None:
+    """Replace the whole configuration through the atomic, vault-aware writer."""
+    if not isinstance(data, dict):
+        raise ValueError("configuration root must be an object")
+    _write_config(data)
+
 def save_api_keys(gemini_api_key: str) -> None:
     ensure_config_dir()
-
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-
+    data = _read_raw_config()
     data["gemini_api_key"] = gemini_api_key.strip()
-
     _write_config(data, indent=2)
 
 def load_api_keys() -> dict:
     if not CONFIG_FILE.exists():
         return {}
     try:
-        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except Exception as e:
         print(f"❌ Failed to load api_keys.json: {e}")
         return {}
+    if not isinstance(data, dict):
+        return {}
+    try:
+        from memory.credential_vault import reveal_config
+        return reveal_config(data)
+    except Exception:
+        return data
 
 def get_gemini_key() -> str | None:
-    return load_api_keys().get("gemini_api_key")
+    from memory.credential_vault import as_secret
+    value = as_secret(load_api_keys().get("gemini_api_key")).strip()
+    return value or None
 
 def is_configured() -> bool:
     key = get_gemini_key()
@@ -167,6 +189,19 @@ def get_push_to_talk_enabled() -> bool:
 
 def save_push_to_talk_enabled(enabled: bool) -> None:
     _save_flag("push_to_talk_enabled", enabled)
+
+
+def get_barge_in_enabled() -> bool:
+    """Whether MINDER may stop speaking when a different voice is sustained.
+
+    Off by default. The echo guard can do this, but the result depends on the
+    room, speakers and microphone. It is not certified on the target PC.
+    """
+    return bool(load_api_keys().get("barge_in_enabled", False))
+
+
+def save_barge_in_enabled(enabled: bool) -> None:
+    _save_flag("barge_in_enabled", bool(enabled))
 
 
 HUD_STYLES = ("face", "core")
