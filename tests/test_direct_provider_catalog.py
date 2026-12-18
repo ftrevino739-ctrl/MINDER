@@ -37,9 +37,19 @@ class DirectProviderCatalogTests(unittest.TestCase):
 
     def test_non_openai_protocols_are_not_misrepresented_as_ready(self):
         rows = {row["id"]: row for row in CATALOG}
-        for provider_id in ("azure_openai", "gemini", "vertex", "bedrock",
-                            "cloudflare"):
+        for provider_id in ("azure_openai", "vertex", "bedrock", "cloudflare"):
             self.assertFalse(rows[provider_id]["enabled"], provider_id)
+
+    def test_gemini_api_is_optional_openai_compatible_not_live(self):
+        rows = {row["id"]: row for row in CATALOG}
+        gemini = rows["gemini"]
+        self.assertNotEqual(gemini.get("enabled"), False)
+        self.assertEqual(
+            gemini["values"]["base_url"],
+            "https://generativelanguage.googleapis.com/v1beta/openai/",
+        )
+        self.assertNotIn("live", gemini["values"]["base_url"])
+        self.assertIn("not Gemini Live", gemini["note"])
 
     def test_anthropic_uses_its_native_registered_adapter(self):
         self.assertNotIn("anthropic", {row["id"] for row in CATALOG})

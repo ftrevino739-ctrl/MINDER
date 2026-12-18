@@ -9,7 +9,7 @@ The OpenAI-compatible LLM adapter supports direct model discovery and chat-compl
 - Local/self-hosted: Ollama, LM Studio, llama.cpp, vLLM, Jan.
 - API and model gateways: OpenAI API, OpenRouter, Groq, xAI, DeepSeek, Mistral, Mistral Codestral, NVIDIA NIM, ClinePass, Alibaba Cloud, QwenCloud Token Plan, QwenCloud Coding Plan, Together AI, DeepInfra, SiliconFlow, Nebius Token Factory, Chutes, Featherless AI, Agnes AI, ZenMux, W&B Inference, OpenCode Zen, OpenCode Go, Vercel AI Gateway, Hugging Face Inference, Cohere, Wafer, Kimi API, Kimi Code, Kilo.ai, MiniMax, Cerebras, SambaNova, Fireworks AI, Novita AI, Z.ai Coding Plan, Z.ai API, TokenRouter, NaraRoute, Poolside AI, LLM7.io, Scaleway, Lightning AI, Experiential Labs, Cheaper Inference, OrcaRouter, Atlas Cloud, xKiro, Opper and Ollama Cloud.
 
-The provider picker keeps these FCC-catalogue services disabled until their dedicated connection adapters are complete: OpenAI / ChatGPT OAuth, GitHub Copilot OAuth, Azure OpenAI, Google AI Studio (Gemini), Google Vertex AI, Amazon Bedrock and Cloudflare Workers AI. MINDER does not pretend a generic API key is OAuth or that an OpenAI-compatible adapter can speak every vendor protocol.
+The provider picker keeps these services disabled until their own adapters exist: OpenAI / ChatGPT OAuth, GitHub Copilot OAuth, Azure OpenAI, Google Vertex AI, Amazon Bedrock and Cloudflare Workers AI. Google AI Studio's Gemini API is selectable through the documented OpenAI-compatible endpoint `https://generativelanguage.googleapis.com/v1beta/openai/`. That path is optional, uses the user's own API key, and is not Gemini Live. A successful model-list request still does not prove that every model supports tools, vision or streaming. MINDER does not pretend a generic API key is OAuth.
 
 Not every upstream model exposes identical tool-calling, vision, streaming or reasoning behavior. A successful model-list request does not guarantee that every model supports every MINDER capability. Provider limits, billing and free tiers are controlled by the upstream service.
 
@@ -25,7 +25,7 @@ Not every upstream model exposes identical tool-calling, vision, streaming or re
 - Amazon Bedrock: AWS bearer/signing and region configuration pending.
 - Azure OpenAI: deployment-specific endpoint and API version configuration pending.
 - Cloudflare Workers AI: account ID and account-scoped endpoint composition pending.
-- Google AI Studio Gemini: Gemini OpenAI-compatibility endpoint and key handling need dedicated live validation.
+- Google AI Studio Gemini: the OpenAI-compatible endpoint is wired and covered by the catalog test. A real key, quota and live model list have not been exercised in CI. Gemini Live remains a separate, explicit engine and is not required.
 
 MINDER will not claim a provider is connected until its real authentication and request path is implemented and tested.
 

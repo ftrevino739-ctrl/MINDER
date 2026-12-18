@@ -1280,6 +1280,12 @@ class JarvisLive:
             except Exception:
                 pass
         self.ui.write_log("SYS: Interrupted — listening...")
+        clear_live = getattr(self.ui, "clear_live_reply", None)
+        if clear_live:
+            try:
+                clear_live()
+            except Exception:
+                pass
 
     def _tool_dispatch_interrupted(self) -> bool:
         """Read the interrupt gate under the same lock used by interrupt()."""
@@ -1300,7 +1306,9 @@ class JarvisLive:
     def speak_error(self, tool_name: str, error: str):
         short = str(error)[:120]
         self.ui.write_log(f"ERR: {tool_name} — {short}")
-        self.speak(f"Sir, {tool_name} encountered an error. {short}")
+        self.speak(
+            f"Tell the user in their language that {tool_name} failed: {short}"
+        )
 
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
@@ -1394,6 +1402,13 @@ class JarvisLive:
         parts = [time_ctx, identity_ctx]
         if mem_str:
             parts.append(mem_str)
+        try:
+            from memory.short_term import format_for_prompt as _short_memory
+            _short = _short_memory()
+        except Exception:
+            _short = ""
+        if _short:
+            parts.append(_short)
         parts.append(sys_prompt)
 
         cfg = dict(
@@ -1516,6 +1531,7 @@ class JarvisLive:
             if key and value:
                 update_memory({category: {key: {"value": value}}})
                 print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
+                self.ui.write_log("ACT: save_memory — dato guardado en memoria persistente")
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
             return types.FunctionResponse(
@@ -1675,6 +1691,11 @@ class JarvisLive:
         # without it the two look identical from the outside.
         print(f"[MINDER] 📤 {name} ({(time.monotonic() - _t_tool) * 1000:.0f} ms) "
               f"→ {str(result)[:80]}")
+        try:
+            from core.action_report import public_action_line
+            self.ui.write_log(public_action_line(name, result))
+        except Exception:
+            pass
 
         # A tool that declared itself NON_BLOCKING also says when its answer may
         # re-enter the conversation. Without this the model finishes whatever it
@@ -1926,6 +1947,13 @@ class JarvisLive:
                                 # alone cannot show. Pure string work — it adds
                                 # nothing measurable to the response path.
                                 self._visemes.feed_text(txt)
+                                preview = " ".join(out_buf).strip()
+                                show_live = getattr(self.ui, "show_live_reply", None)
+                                if preview and show_live:
+                                    try:
+                                        show_live(preview)
+                                    except Exception:
+                                        pass
 
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
@@ -1972,6 +2000,12 @@ class JarvisLive:
                                     full_out = ""
                             if full_out:
                                 self._last_out_logged = full_out
+                                clear_live = getattr(self.ui, "clear_live_reply", None)
+                                if clear_live:
+                                    try:
+                                        clear_live()
+                                    except Exception:
+                                        pass
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
                                 self._session_log.append(f"{self._asst_name}: {full_out}")
                                 if self._dashboard:
