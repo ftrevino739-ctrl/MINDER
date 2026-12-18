@@ -584,6 +584,9 @@ class JarvisLive:
         self.ui             = ui
         self._asst_name     = "JARVI    S"   # updated each session from config
         self.session              = None
+        self._outbound            = None
+        self._conn_phase          = "starting"
+        self._ever_connected      = False
         self.audio_in_queue       = None
         self.out_queue            = None
         self._loop                     = None
@@ -648,6 +651,7 @@ class JarvisLive:
         self.ui.on_push_to_talk   = self.set_push_to_talk
         self.ui.ptt_hold          = self._on_ptt
         self.ui.on_text_command   = self._on_text_command
+        self.ui.on_retry_pending  = self.retry_pending_messages
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_barge_in       = self.set_barge_in
@@ -1029,28 +1033,82 @@ class JarvisLive:
         return (url, key, f"{url}/auto-login?key={key}", manual,
                 getattr(self._dashboard, "_bind_error", "") or "")
 
+    def _texts(self):
+        queue = getattr(self, "_outbound", None)
+        if queue is None:
+            from core.outbound_text import OutboundText
+            queue = OutboundText()
+            self._outbound = queue
+        return queue
+
+    def _set_conn(self, phase: str, detail: str = "") -> None:
+        self._conn_phase = phase
+        setter = getattr(self.ui, "set_connection", None)
+        if setter is None:
+            return
+        try:
+            setter(phase, detail)
+        except Exception:
+            pass
+
+    def retry_pending_messages(self) -> None:
+        if self.session is None or self._loop is None:
+            waiting = len(self._texts().pending())
+            self.ui.write_log(
+                f"SYS: {waiting} mensaje(s) siguen en espera. "
+                "La sesión todavía no está conectada."
+            )
+            return
+        if self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._flush_outbound(), self._loop)
+
+    async def _flush_outbound(self) -> None:
+        from core.outbound_text import deliver_pending
+        if self.session is None:
+            return
+
+        async def _send(text: str) -> None:
+            await self.session.send_client_content(
+                turns={"role": "user", "parts": [{"text": text}]},
+                turn_complete=True,
+            )
+
+        try:
+            sent = await deliver_pending(self._texts(), _send)
+        except Exception as exc:
+            self.ui.write_log(
+                "ERR: No se pudo entregar un mensaje en espera "
+                f"({type(exc).__name__}). Sigue guardado. Puedes reintentar."
+            )
+            return
+        if sent:
+            self.ui.write_log(
+                f"SYS: {len(sent)} mensaje(s) en espera enviado(s)."
+            )
+
     def _on_text_command(self, text: str):
         text = str(text or "").strip()
         if not text:
             return
 
-        # Capture both references together. A reconnect may replace self.session
-        # immediately after this callback is called from the UI worker thread.
-        loop = self._loop
-        session = self.session
-        if loop is None or session is None:
+        # Respect wake-word sleep before queueing. A typed command must not be
+        # answered, or stored for later, while the assistant is asleep.
+        if getattr(self, "_wake_enabled", False) and not getattr(self, "_awake", True):
+            phrase = self._wake_phrase() if hasattr(self, "_wake_phrase") else "Hey MINDER"
             self.ui.write_log(
-                "ERR: Text not sent — MINDER is still connecting. "
-                "Try again when the status shows LISTENING."
+                f"SYS: I'm asleep — say '{phrase}' or tap WAKE NOW first."
             )
             return
 
-        # Respect wake-word sleep: a typed command must not be answered while
-        # asleep either (the sleep gate is not just for the mic). Wake first with
-        # the selected wake phrase or the WAKE NOW button.
-        if self._wake_enabled and not self._awake:
+        # Capture both references together. A reconnect may replace self.session
+        # immediately after this callback is called from the UI worker thread.
+        loop = getattr(self, "_loop", None)
+        session = self.session
+        if loop is None or session is None:
+            self._texts().enqueue(text)
             self.ui.write_log(
-                f"SYS: I'm asleep — say '{self._wake_phrase()}' or tap WAKE NOW first."
+                "SYS: Mensaje en espera de conexión. "
+                "Se enviará una sola vez cuando la sesión esté lista."
             )
             return
 
@@ -1064,12 +1122,11 @@ class JarvisLive:
         try:
             future = asyncio.run_coroutine_threadsafe(pending, loop)
         except Exception as exc:
-            # run_coroutine_threadsafe does not take ownership of the coroutine
-            # when the loop is already closed. Close it here to avoid an
-            # un-awaited-coroutine warning during shutdown/reconnect races.
             pending.close()
+            self._texts().enqueue(text)
             self.ui.write_log(
-                f"ERR: Text could not be queued ({type(exc).__name__})."
+                f"ERR: El mensaje no pudo salir ({type(exc).__name__}). "
+                "Quedó en espera para reintentar."
             )
             return
 
@@ -1077,8 +1134,10 @@ class JarvisLive:
             try:
                 done.result()
             except Exception as exc:
+                self._texts().enqueue(text)
                 self.ui.write_log(
-                    f"ERR: Text could not be delivered ({type(exc).__name__})."
+                    "ERR: El mensaje no llegó a la sesión "
+                    f"({type(exc).__name__}). Quedó en espera para reintentar."
                 )
 
         future.add_done_callback(_report_delivery)
@@ -2644,9 +2703,8 @@ class JarvisLive:
             return caps
         except Exception as e:
             self.ui.write_log(
-                f"ERR: MINDER provider setup required ({e}). "
-                "No audio or screen data will be sent to Gemini. "
-                "Open ENGINE & PROVIDERS and configure an LLM."
+                f"ERR: Falta configurar el modelo de conversación ({e}). "
+                "Ábrelo en Proveedores. No se envió audio a Gemini."
             )
             print(f"[MINDER] Provider setup required: {e}")
             raise RuntimeError(f"MINDER provider setup required: {e}") from e
@@ -2750,7 +2808,9 @@ class JarvisLive:
             try:
                 self._ensure_executor()
                 print("[MINDER] Connecting...")
-                self.ui.set_state("THINKING")
+                phase = "reconnecting" if self._ever_connected else "connecting"
+                self._set_conn(phase, "Abriendo la sesión.")
+                self.ui.set_state("INITIALISING")
                 # Pick the rung to open the conversation on. A model resting
                 # off a quota limit is skipped; the name is published back to
                 # LIVE_MODEL so plugins follow whatever is actually in use.
@@ -2793,6 +2853,8 @@ class JarvisLive:
                     session.send_client_content = _send_and_arm
 
                     self.session          = session
+                    self._ever_connected  = True
+                    self._set_conn("connected", "Sesión lista.")
                     self.audio_in_queue   = asyncio.Queue()
                     from core.ptt_queue import MicrophoneQueue
                     self.out_queue        = MicrophoneQueue(maxsize=200)
@@ -2854,6 +2916,7 @@ class JarvisLive:
                     tg.create_task(self._run_sleep_watch())
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
+                    tg.create_task(self._flush_outbound())
 
                     # Bring a local engine's speech model up before anybody
                     # speaks. Measured: without it the FIRST sentence waits 8.9
@@ -2912,7 +2975,11 @@ class JarvisLive:
                 engine_mode = self._engine_mode()
                 if engine_mode == "pipeline":
                     if "MINDER provider setup required" in err_str:
-                        self.ui.set_state("SLEEPING")
+                        self._set_conn(
+                            "error",
+                            "No hay un modelo de conversación. Elige uno en Proveedores.",
+                        )
+                        self.ui.set_state("INITIALISING")
                         # Wait for the user to apply provider settings. The UI
                         # signals this event, so first-run setup can recover
                         # immediately instead of waiting through a blind retry.
@@ -2991,8 +3058,15 @@ class JarvisLive:
     
                     # Invalid API key — stop hammering the API, prompt re-configuration
                     if "API key not valid" in err_str or "1007" in err_str:
-                        self.ui.write_log("ERR: API key invalid — please re-enter your key.")
-                        self.ui.set_state("SLEEPING")
+                        self._set_conn(
+                            "error",
+                            "Google rechazó la clave de Gemini. Cámbiala en Proveedores.",
+                        )
+                        self.ui.write_log(
+                            "ERR: Google rechazó la clave de Gemini. "
+                            "La clave no se muestra. Cámbiala en Proveedores."
+                        )
+                        self.ui.set_state("INITIALISING")
                         self.ui.prompt_reconfig()
                         while not self.ui._win._ready:
                             await asyncio.sleep(1)
@@ -3007,20 +3081,23 @@ class JarvisLive:
                 if is_net_err:
                     _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)
                     self._conn_backoff = _conn_backoff
+                    self._set_conn("error", f"Sin conexión. Reintento en {_conn_backoff} s.")
                     self.ui.write_log(
-                        f"NET: Connection failed — retrying in {_conn_backoff}s. "
-                        "(a VPN may be required)"
+                        f"NET: Sin conexión — reintento en {_conn_backoff}s."
                     )
                 else:
                     self._conn_backoff = 3
             finally:
                 self.session = None
+                if self._conn_phase != "error":
+                    self._set_conn("reconnecting", "La sesión se cerró. Reconectando.")
+                self.ui.set_state("INITIALISING")
                 # Only save if there was a real conversation (≥3 turns)
                 if len(self._session_log) >= 3:
                     asyncio.create_task(self._save_session_summary())
 
             self.set_speaking(False)
-            self.ui.set_state("SLEEPING")
+            self.ui.set_state("INITIALISING")
 
             if self._dashboard:
                 await self._dashboard.broadcast({"type": "status", "state": "sleeping"})

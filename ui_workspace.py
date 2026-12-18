@@ -28,7 +28,7 @@ _TITLES = dict(SECTIONS)
 _STATE_ES = {
     "LISTENING": "Escuchando",
     "SPEAKING": "Hablando",
-    "THINKING": "Pensando",
+    "THINKING": "Procesando",
     "MUTED": "Micrófono en silencio",
     "SLEEPING": "En reposo",
     "INITIALISING": "Iniciando",
@@ -41,6 +41,7 @@ def state_label(state: str) -> str:
 
 class Workspace(QObject):
     diag_ready = pyqtSignal(object)
+    gemini_ready = pyqtSignal(object)
 
     def __init__(self, window, hud_stack: QWidget):
         super().__init__(window)
@@ -50,8 +51,9 @@ class Workspace(QObject):
         self.stack = QWidget()
         self.stack.setObjectName("minderWorkspace")
         self.stack.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.stack.setAutoFillBackground(True)
         self.stack.setStyleSheet(
-            "QWidget#minderWorkspace { background: rgba(8, 16, 28, 168); }"
+            f"QWidget#minderWorkspace {{ background: {C.BG}; }}"
         )
         self.stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         outer = QVBoxLayout(self.stack)
@@ -85,6 +87,7 @@ class Workspace(QObject):
         self._build_ajustes()
         self._build_diagnostico()
         self.diag_ready.connect(self._show_diag)
+        self.gemini_ready.connect(self._show_gemini_probe)
         self.show("chat")
 
     def _store_for(self):
@@ -97,7 +100,7 @@ class Workspace(QObject):
         page = QWidget()
         page.setObjectName(f"page_{key}")
         page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        page.setStyleSheet(f"QWidget#page_{key} {{ background: transparent; }}")
+        page.setStyleSheet(f"QWidget#page_{key} {{ background: {self._C.BG}; }}")
         self._index[key] = self._stack.addWidget(page)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(16, 14, 16, 12)
@@ -107,9 +110,10 @@ class Workspace(QObject):
     def _card(self, parent_layout: QVBoxLayout) -> QVBoxLayout:
         C = self._C
         frame = QFrame()
+        frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         frame.setStyleSheet(
-            f"QFrame {{ background: rgba(18, 28, 42, 214); "
-            f"border: 1px solid rgba(220, 236, 252, 56); border-radius: 16px; }}"
+            f"QFrame {{ background: {C.PANEL}; color: {C.TEXT}; "
+            f"border: 1px solid {C.BORDER}; border-radius: 12px; }}"
         )
         lay = QVBoxLayout(frame)
         lay.setContentsMargins(12, 10, 12, 10)
@@ -117,25 +121,35 @@ class Workspace(QObject):
         parent_layout.addWidget(frame)
         return lay
 
-    def _btn(self, text: str, slot) -> QPushButton:
+    def _btn(self, text: str, slot, icon: str = "", *, danger: bool = False) -> QPushButton:
         from ui import _ui_font
         C = self._C
         button = QPushButton(text)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setFont(_ui_font(9, True))
-        button.setMinimumHeight(34)
+        button.setMinimumHeight(36)
+        if icon:
+            from ui_icons import qicon
+            button.setIcon(qicon(icon, C.RED if danger else C.TEXT, 16))
+        fill = "#3a242c" if danger else C.PANEL2
+        edge = C.RED if danger else C.BORDER
+        ink = C.RED if danger else C.TEXT
         button.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(20, 32, 48, 230);
-                color: {C.TEXT};
-                border: 1px solid rgba(220, 236, 252, 70);
-                border-radius: 12px;
+                background: {fill};
+                color: {ink};
+                border: 1px solid {edge};
+                border-radius: 8px;
                 padding: 4px 10px;
                 text-align: left;
             }}
             QPushButton:hover {{
                 border-color: {C.PRI};
                 color: {C.WHITE};
+            }}
+            QPushButton:disabled {{
+                color: {C.TEXT_DIM};
+                border-color: {C.PANEL};
             }}
         """)
         button.clicked.connect(lambda _checked=False, fn=slot: fn())
@@ -153,12 +167,17 @@ class Workspace(QObject):
         return label
 
     def _scroll(self, layout: QVBoxLayout) -> QVBoxLayout:
+        C = self._C
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setStyleSheet(
+            f"QScrollArea {{ background: {C.BG}; border: none; }}"
+        )
+        scroll.viewport().setStyleSheet(f"background: {C.BG};")
         host = QWidget()
-        host.setStyleSheet("background: transparent;")
+        host.setObjectName("minderScrollHost")
+        host.setStyleSheet(f"QWidget#minderScrollHost {{ background: {C.BG}; }}")
         inner = QVBoxLayout(host)
         inner.setContentsMargins(0, 0, 0, 0)
         inner.setSpacing(8)
@@ -172,7 +191,7 @@ class Workspace(QObject):
         page.setObjectName("page_inicio")
         self._index["inicio"] = self._stack.addWidget(page)
         page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        page.setStyleSheet("QWidget#page_inicio { background: transparent; }")
+        page.setStyleSheet(f"QWidget#page_inicio {{ background: {C.BG}; }}")
         lay = QVBoxLayout(page)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(8)
@@ -206,13 +225,15 @@ class Workspace(QObject):
     def _field_css(self) -> str:
         C = self._C
         return (
-            f"background: rgba(12, 20, 32, 230); color: {C.TEXT}; "
-            f"border: 1px solid rgba(220, 236, 252, 78); border-radius: 12px; "
+            f"background: {C.PANEL2}; color: {C.TEXT}; "
+            f"border: 1px solid {C.BORDER}; border-radius: 8px; "
             f"padding: 6px 10px; selection-background-color: {C.PRI_GHO};"
         )
 
     def _build_chat(self) -> None:
         page = self._page("chat")
+        self._conn_line = self._text("Iniciando")
+        page.layout().addWidget(self._conn_line)
         self._chat_status = self._text("Leyendo el proveedor activo…", dim=True)
         page.layout().addWidget(self._chat_status)
         self._live = self._text("", dim=True)
@@ -223,8 +244,8 @@ class Workspace(QObject):
         self._chat.setObjectName("minderChatTranscript")
         self._chat.setStyleSheet(
             "QTextEdit#minderChatTranscript {"
-            "background: rgba(10, 18, 30, 228); color: #e7eff8;"
-            "border: 1px solid rgba(220, 236, 252, 70); border-radius: 18px; padding: 12px; }"
+            f"background: {self._C.PANEL}; color: {self._C.TEXT};"
+            f"border: 1px solid {self._C.BORDER}; border-radius: 12px; padding: 12px; }}"
         )
         self._chat.setPlaceholderText("La conversación aparece aquí. Las acciones verificadas van aparte.")
         page.layout().addWidget(self._chat, stretch=1)
@@ -235,16 +256,17 @@ class Workspace(QObject):
         self._composer.setStyleSheet(self._field_css())
         self._composer.returnPressed.connect(self._send_chat)
         row.addWidget(self._composer, stretch=1)
-        send = self._btn("Enviar", self._send_chat)
+        send = self._btn("Enviar mensaje", self._send_chat, "send")
         send.setMinimumWidth(96)
         row.addWidget(send)
-        stop = self._btn("Detener", self.window._do_interrupt)
+        stop = self._btn("Detener respuesta", self.window._do_interrupt, "stop")
         stop.setMinimumWidth(96)
         row.addWidget(stop)
         page.layout().addLayout(row)
         extra = QHBoxLayout()
-        extra.addWidget(self._btn("Nueva conversación", self._new_thread))
-        extra.addWidget(self._btn("Continuar en el modelo", self._continue_thread))
+        extra.addWidget(self._btn("Nueva conversación", self._new_thread, "plus"))
+        extra.addWidget(self._btn("Continuar esta conversación en el modelo", self._continue_thread))
+        extra.addWidget(self._btn("Reintentar mensajes en espera", self._retry_pending, "send"))
         extra.addStretch()
         page.layout().addLayout(extra)
 
@@ -257,21 +279,59 @@ class Workspace(QObject):
         inner.addWidget(self._text(
             "Push-to-talk, detener y la interrupción automática usan la configuración real. "
             "La interrupción automática sigue apagada hasta que la enciendas. "
-            "Este entorno no prueba tu micrófono físico.",
+            "La prueba de micrófono y de bocinas está en el panel de dispositivos. "
+            "Este equipo no certifica tu hardware.",
             dim=True,
         ))
-        inner.addWidget(self._btn("Silenciar o activar micrófono", self._toggle_mute))
-        inner.addWidget(self._btn("Push-to-talk", self._toggle_ptt))
-        inner.addWidget(self._btn("Interrupción automática", self._toggle_barge))
-        inner.addWidget(self._btn("Detener lo que se está diciendo", self.window._do_interrupt))
-        inner.addWidget(self._btn("Elegir micrófono y altavoz", self.window._open_audio_devices))
-        inner.addWidget(self._btn("Elegir motores de voz", lambda: self.window._open_providers()))
+        inner.addWidget(self._btn("Silenciar o activar el micrófono", self._toggle_mute, "mic"))
+        inner.addWidget(self._btn("Activar o apagar push-to-talk", self._toggle_ptt))
+        inner.addWidget(self._btn("Activar o apagar la interrupción automática", self._toggle_barge))
+        inner.addWidget(self._btn("Detener lo que se está diciendo", self.window._do_interrupt, "stop"))
+        inner.addWidget(self._btn("Elegir micrófono, bocinas y probarlos", self.window._open_audio_devices, "mic_on"))
+        inner.addWidget(self._btn("Elegir reconocimiento y voz", lambda: self.window._open_providers()))
         inner.addStretch()
 
     def _build_proveedores(self) -> None:
         page = self._page("proveedores")
         inner = self._scroll(page.layout())
-        inner.addWidget(self._text("Proveedores y modelos"))
+        inner.addWidget(self._text("Google Gemini"))
+        gemini = self._card(inner)
+        gemini.addWidget(self._text(
+            "Gemini Live mantiene la conversación en tiempo real. "
+            "Gemini como modelo de texto responde dentro del sistema de proveedores. "
+            "Son dos motores distintos. Guardar la clave no cambia el motor."
+        ))
+        gemini.addWidget(self._text("Clave API de Google Gemini"))
+        gemini.addWidget(self._text(
+            "Pega la clave de Google AI Studio. Después de guardarla solo verás que existe, no el valor.",
+            dim=True,
+        ))
+        self._gem_status = self._text("Sin clave guardada", dim=True)
+        gemini.addWidget(self._gem_status)
+        self._gem_key = QLineEdit()
+        self._gem_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._gem_key.setPlaceholderText("Clave nueva")
+        self._gem_key.setMinimumHeight(36)
+        self._gem_key.setStyleSheet(self._field_css())
+        gemini.addWidget(self._gem_key)
+        gemini.addWidget(self._btn("Mostrar u ocultar la clave que estás escribiendo", self._toggle_gemini_echo))
+        key_row = QHBoxLayout()
+        key_row.addWidget(self._btn("Guardar clave de Gemini", self._save_gemini, "save"))
+        key_row.addWidget(self._btn("Probar conexión de Gemini", self._probe_gemini, "link"))
+        gemini.addLayout(key_row)
+        key_row2 = QHBoxLayout()
+        key_row2.addWidget(self._btn("Cambiar clave", self._focus_gemini_key))
+        key_row2.addWidget(self._btn("Eliminar clave de Gemini", self._delete_gemini, "trash", danger=True))
+        gemini.addLayout(key_row2)
+        gemini.addWidget(self._btn("Usar Gemini Live en la conversación", lambda: self._choose_gemini("live")))
+        gemini.addWidget(self._btn("Usar Gemini como modelo de texto", lambda: self._choose_gemini("text")))
+        self._gem_result = self._text("Todavía no se ha probado la conexión.", dim=True)
+        gemini.addWidget(self._gem_result)
+        inner.addWidget(self._text(
+            "El resto de proveedores se asigna abajo. La lista de modelos en vivo y la prueba "
+            "de otros servicios siguen en el panel completo.",
+            dim=True,
+        ))
         self._prov_body = self._text("", dim=True)
         inner.addWidget(self._prov_body)
         inner.addWidget(self._text(
@@ -302,6 +362,8 @@ class Workspace(QObject):
             ("Mistral", "openai_compat@mistral"),
             ("Cerebras", "openai_compat@cerebras"),
             ("Together", "openai_compat@together"),
+            ("Fireworks", "openai_compat@fireworks"),
+            ("Hugging Face", "openai_compat@huggingface"),
         ):
             picks2.addWidget(self._btn(
                 label, lambda _sid=service_id: self._select_service(_sid),
@@ -374,6 +436,13 @@ class Workspace(QObject):
             "Las claves no se guardan aquí.",
             dim=True,
         ))
+        self._mem_query = QLineEdit()
+        self._mem_query.setPlaceholderText("Buscar en lo recordado")
+        self._mem_query.setMinimumHeight(36)
+        self._mem_query.setStyleSheet(self._field_css())
+        self._mem_query.returnPressed.connect(self._fill_memory)
+        inner.addWidget(self._mem_query)
+        inner.addWidget(self._btn("Buscar en la memoria", self._fill_memory, "search"))
         form = QHBoxLayout()
         self._mem_cat = QLineEdit()
         self._mem_cat.setPlaceholderText("categoría: preferences, notes…")
@@ -459,6 +528,7 @@ class Workspace(QObject):
             self._refresh_voice()
         elif key == "proveedores":
             self._refresh_providers()
+            self._refresh_gemini()
         elif key == "skills":
             self._fill_skills()
         elif key == "memoria":
@@ -470,11 +540,111 @@ class Workspace(QObject):
             self._refresh_providers()
 
     def set_state(self, state: str) -> None:
-        label = state_label(state)
-        if hasattr(self.window, "_state_lbl"):
-            self.window._state_lbl.setText(label)
+        self._talk = state
         if self._voice is not None and self._stack.currentIndex() == self._index.get("voz"):
             self._refresh_voice()
+
+    def set_connection(self, phase: str, detail: str = "") -> None:
+        from core.connection_status import label as connection_label
+        self._conn_phase = phase
+        self._conn_detail = detail
+        if getattr(self, "_conn_line", None) is not None:
+            extra = f" — {detail}" if detail else ""
+            self._conn_line.setText(connection_label(phase) + extra)
+        if getattr(self, "_gem_status", None) is not None and self._stack.currentIndex() == self._index.get("proveedores"):
+            self._refresh_gemini()
+
+    def _retry_pending(self) -> None:
+        callback = getattr(self.window, "on_retry_pending", None)
+        if callback is None:
+            self.window._log.append_log("SYS: La sesión todavía no puede reenviar. El texto sigue guardado.")
+            return
+        callback()
+
+    def _toggle_gemini_echo(self) -> None:
+        field = self._gem_key
+        hidden = field.echoMode() == QLineEdit.EchoMode.Password
+        field.setEchoMode(QLineEdit.EchoMode.Normal if hidden else QLineEdit.EchoMode.Password)
+
+    def _focus_gemini_key(self) -> None:
+        self._gem_key.clear()
+        self._gem_key.setFocus()
+        self._gem_result.setText("Escribe la clave nueva y pulsa Guardar clave de Gemini.")
+
+    def _save_gemini(self) -> None:
+        from core.gemini_setup import save_gemini_key, uses_saved_gemini_key
+        try:
+            message = save_gemini_key(self._gem_key.text())
+        except Exception as exc:
+            self.window._log.append_log(f"ERR: Gemini — {exc}")
+            return
+        self._gem_key.clear()
+        self.window._log.append_log("SYS: " + message)
+        self._refresh_gemini()
+        if uses_saved_gemini_key():
+            self.window._log.append_log(
+                "SYS: La clave nueva se usará al reconectar. No se cambió de proveedor."
+            )
+            self.window._on_providers_applied()
+
+    def _delete_gemini(self) -> None:
+        from core.gemini_setup import delete_gemini_key
+        try:
+            message = delete_gemini_key()
+        except Exception as exc:
+            self.window._log.append_log(f"ERR: Gemini — {type(exc).__name__}")
+            return
+        self._gem_key.clear()
+        self.window._log.append_log("SYS: " + message)
+        self._refresh_gemini()
+
+    def _choose_gemini(self, which: str) -> None:
+        from core.gemini_setup import choose_engine
+        try:
+            result = choose_engine(which)
+        except Exception as exc:
+            self.window._log.append_log(f"ERR: Gemini — {exc}")
+            return
+        self.window._log.append_log("SYS: " + result["message"])
+        self._refresh_gemini()
+        self._refresh_providers()
+        if result.get("reconnect"):
+            self.window._on_providers_applied()
+
+    def _probe_gemini(self) -> None:
+        typed = self._gem_key.text().strip()
+        self._gem_result.setText("Probando la clave fuera de la ventana…")
+
+        def work() -> None:
+            try:
+                from core.gemini_setup import probe_gemini_key
+                result = probe_gemini_key(key=typed or None)
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "code": "provider",
+                    "message": f"No se pudo probar: {type(exc).__name__}",
+                }
+            self.gemini_ready.emit(result)
+
+        threading.Thread(target=work, daemon=True, name="gemini-probe").start()
+
+    def _show_gemini_probe(self, result: object) -> None:
+        if not isinstance(result, dict) or self._gem_result is None:
+            return
+        self._gem_result.setText(str(result.get("message") or "Sin resultado."))
+        self._refresh_gemini()
+
+    def _refresh_gemini(self) -> None:
+        if getattr(self, "_gem_status", None) is None:
+            return
+        try:
+            from core.gemini_setup import key_state
+            state = key_state()
+        except Exception as exc:
+            self._gem_status.setText(f"No se pudo leer Gemini ({type(exc).__name__}).")
+            return
+        self._gem_status.setText(f"{state['hint']}. Motor activo: {state['engine']}.")
 
     def set_live(self, text: str) -> None:
         if self._live is None:
@@ -686,12 +856,30 @@ class Workspace(QObject):
         if not rows:
             self._tool_host.addWidget(self._text("No se encontró ninguna herramienta.", dim=True))
             return
+
+        def group_of(name: str) -> str:
+            low = name.lower()
+            if "browser" in low:
+                return "Navegador"
+            if "file" in low or "desktop" in low:
+                return "Archivos"
+            if "code" in low or low.startswith("dev"):
+                return "Programación"
+            if any(token in low for token in ("computer", "system", "setting", "open_app", "game")):
+                return "Sistema"
+            return "Otras acciones"
+
+        rows.sort(key=lambda row: (group_of(row["name"]), row["name"]))
+        current = ""
         for row in rows:
             name = row["name"]
-            summary = row["description"][:220]
-            self._tool_host.addWidget(self._text(f"{name} — {summary}"))
+            group = group_of(name)
+            if group != current:
+                current = group
+                self._tool_host.addWidget(self._text(group))
+            self._tool_host.addWidget(self._text(f"{name} — {row['description'][:180]}", dim=True))
             self._tool_host.addWidget(self._btn(
-                f"Preguntar por {name}",
+                f"Preguntar cómo usar {name}",
                 lambda _c=False, tool=name: self._ask_tool(tool),
             ))
 
@@ -749,6 +937,12 @@ class Workspace(QObject):
         except Exception as exc:
             notes = []
             self._memory.addWidget(self._text(f"Notas cortas no disponibles: {exc}", dim=True))
+        query = ""
+        if getattr(self, "_mem_query", None) is not None:
+            query = self._mem_query.text().strip().lower()
+        if query:
+            notes = [note for note in notes if query in note.get("text", "").lower()]
+            rows = [row for row in rows if query in f"{row.get('category','')} {row.get('key','')} {row.get('value','')}".lower()]
         self._memory.addWidget(self._text(f"Notas cortas vigentes: {len(notes)}"))
         for note in notes:
             self._memory.addWidget(self._text(f"corta · {note['text']}", dim=True))
@@ -830,12 +1024,21 @@ class Workspace(QObject):
             return
         for row in rows:
             mark = " · activa" if row["active"] else ""
+            preview = row.get("preview") or "Sin vista previa"
+            when = (row.get("updated") or "")[:16].replace("T", " ")
             self._history.addWidget(self._text(
-                f"{row['title']}{mark} · {row['count']} mensajes"
+                f"{row['title']}{mark} · {when} · {row['count']} mensajes"
             ))
+            self._history.addWidget(self._text(preview, dim=True))
             self._history.addWidget(self._btn(
                 "Abrir en el chat",
                 lambda _c=False, thread_id=row["id"]: self._open_thread(thread_id),
+            ))
+            self._history.addWidget(self._btn(
+                "Eliminar esta conversación",
+                lambda _c=False, thread_id=row["id"]: self._delete_thread(thread_id),
+                "trash",
+                danger=True,
             ))
 
     def _open_thread(self, thread_id: str) -> None:
@@ -849,6 +1052,15 @@ class Workspace(QObject):
                 self._append_bubble(row["role"], row["text"])
         self._chat_loaded = True
         self.show("chat")
+
+    def _delete_thread(self, thread_id: str) -> None:
+        store = self._store_for()
+        if not store.delete_thread(thread_id):
+            self.window._log.append_log("SYS: Esa conversación ya no está.")
+            return
+        self.window._log.append_log("SYS: Conversación eliminada del historial local.")
+        self._chat_loaded = False
+        self._fill_history()
 
     def _run_diag(self) -> None:
         if self._diag is not None:

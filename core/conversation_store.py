@@ -21,6 +21,15 @@ def default_path() -> Path:
     return get_base_dir() / "memory" / "conversations.json"
 
 
+def _preview(messages) -> str:
+    if not isinstance(messages, list):
+        return ""
+    for item in reversed(messages):
+        if isinstance(item, dict) and item.get("role") in {"user", "assistant"}:
+            return " ".join(str(item.get("text") or "").split())[:90]
+    return ""
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -88,6 +97,7 @@ class ConversationStore:
                 "title": str(thread.get("title") or "Conversación"),
                 "updated": str(thread.get("updated") or ""),
                 "count": len(messages) if isinstance(messages, list) else 0,
+                "preview": _preview(messages),
                 "active": thread["id"] == data["active"],
             })
         rows.sort(key=lambda row: row["updated"], reverse=True)
@@ -135,6 +145,22 @@ class ConversationStore:
             if not any(t["id"] == thread_id for t in data["threads"]):
                 return False
             data["active"] = thread_id
+            self._write(data)
+            return True
+
+    def delete_thread(self, thread_id: str) -> bool:
+        with _lock:
+            data = self._open()
+            remaining = [thread for thread in data["threads"] if thread["id"] != thread_id]
+            if len(remaining) == len(data["threads"]):
+                return False
+            if not remaining:
+                fresh = _empty()
+                self._write(fresh)
+                return True
+            data["threads"] = remaining
+            if data.get("active") == thread_id:
+                data["active"] = remaining[0]["id"]
             self._write(data)
             return True
 

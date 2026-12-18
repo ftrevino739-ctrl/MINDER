@@ -49,6 +49,19 @@ class ConversationStoreTests(unittest.TestCase):
             self.assertNotIn("sk-test", raw)
             self.assertIn("[redactado]", raw)
 
+    def test_preview_and_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "conversations.json"
+            store = ConversationStore(path)
+            only = store.active_id()
+            store.append("user", "quiero ver esto en el historial")
+            rows = store.threads()
+            self.assertEqual(rows[0]["preview"], "quiero ver esto en el historial")
+            self.assertTrue(store.delete_thread(only))
+            reloaded = ConversationStore(path)
+            self.assertNotEqual(reloaded.active_id(), only)
+            self.assertEqual(reloaded.messages(), [])
+
 
 class ActionReportTests(unittest.TestCase):
     def test_result_is_short_and_hides_credentials(self):

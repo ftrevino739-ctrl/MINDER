@@ -96,59 +96,76 @@ _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 
 class C:
-    BG        = "#0b111b"
-    PANEL     = "#141e2b"
-    PANEL2    = "#1b2838"
-    BORDER    = "#35465a"
-    BORDER_B  = "#657d96"
-    BORDER_A  = "#465b72"
-    PRI       = "#b7dcf5"
-    PRI_DIM   = "#789fbd"
-    PRI_GHO   = "#263d53"
-    ACC       = "#ffb07e"
-    ACC2      = "#f2d39b"
-    GREEN     = "#72d9b0"
-    GREEN_D   = "#4caa84"
-    RED       = "#ee8296"
-    MUTED_C   = "#e77b91"
-    TEXT      = "#e7eff8"
-    TEXT_DIM  = "#98aabd"
-    TEXT_MED  = "#c0ccd9"
-    WHITE     = "#f6f9fe"
-    DARK      = "#111b28"
-    BAR_BG    = "#1b2a3b"
+    BG        = "#0d1218"
+    PANEL     = "#171f2a"
+    PANEL2    = "#1e2836"
+    BORDER    = "#5b6d82"
+    BORDER_B  = "#8ea0b4"
+    BORDER_A  = "#6d8096"
+    PRI       = "#d5e4f2"
+    PRI_DIM   = "#9eb4c9"
+    PRI_GHO   = "#243140"
+    ACC       = "#e7b089"
+    ACC2      = "#e6d3a8"
+    GREEN     = "#8fd7b4"
+    GREEN_D   = "#5eae8c"
+    RED       = "#f0a0ae"
+    MUTED_C   = "#e7a0b0"
+    TEXT      = "#f4f7fb"
+    TEXT_DIM  = "#b7c3d1"
+    TEXT_MED  = "#d5deea"
+    WHITE     = "#ffffff"
+    DARK      = "#121820"
+    BAR_BG    = "#243140"
+
+
+def _opaque_color(color: str, fallback: str = "#171f2a") -> str:
+    """Turn a stylesheet colour into a solid hex. Alpha is dropped on purpose."""
+    text = (color or "").strip()
+    if text.startswith("#") and len(text) >= 7:
+        return "#" + text[1:7]
+    if text.lower().startswith("rgba") or text.lower().startswith("rgb"):
+        try:
+            nums = text[text.find("(") + 1:text.find(")")].split(",")
+            red, green, blue = (int(float(nums[0])), int(float(nums[1])), int(float(nums[2])))
+            return f"#{red:02x}{green:02x}{blue:02x}"
+        except (IndexError, ValueError):
+            return fallback
+    return fallback
 
 
 def _apply_glass_surface(
     widget: QWidget,
     radius: int = 18,
     *,
-    background: str = "rgba(15, 24, 35, 250)",
-    border: str = "rgba(220, 236, 252, 92)",
+    background: str = "#171f2a",
+    border: str = "#8ea0b4",
     depth: bool = True,
 ) -> None:
-    """Give a floating panel a restrained frosted-glass surface and depth.
+    """Opaque panel. Depth comes from a border and, for floating overlays, a soft shadow.
 
-    The near-opaque glass fill keeps the HUD from bleeding through settings text;
-    the shadow is deliberately soft so the overlay reads as a separate layer.
-    Optional surface colours let safety-critical panels preserve their meaning
-    without falling back to the old opaque, square-edged treatment.
+    Full-window frames pass depth=False: a drop shadow on a layout panel is
+    clipped and does not make text easier to read.
     """
+    fill = _opaque_color(background, "#171f2a")
+    edge = _opaque_color(border, "#8ea0b4")
     widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+    widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+    widget.setAutoFillBackground(True)
     widget.setObjectName("minderGlassSurface")
     widget.setStyleSheet(f"""
         QWidget#minderGlassSurface {{
-            background: {background};
-            border: 1px solid {border};
+            background: {fill};
+            color: {C.TEXT};
+            border: 1px solid {edge};
             border-radius: {radius}px;
         }}
     """)
     if depth:
         shadow = QGraphicsDropShadowEffect(widget)
-        shadow.setBlurRadius(34)
-        shadow.setOffset(0, 10)
-        shadow.setColor(QColor(0, 0, 0, 145))
+        shadow.setBlurRadius(22)
+        shadow.setOffset(0, 6)
+        shadow.setColor(QColor(0, 0, 0, 90))
         widget.setGraphicsEffect(shadow)
 
 
@@ -1066,32 +1083,33 @@ class LogWidget(QTextEdit):
         self.setFont(QFont("Segoe UI", 9))
         self.setObjectName("minderGlassTranscript")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setAutoFillBackground(True)
         self.setStyleSheet(f"""
             QTextEdit#minderGlassTranscript {{
-                background: rgba(16, 25, 38, 218);
+                background: #121820;
                 color: {C.TEXT};
-                border: 1px solid rgba(220, 236, 252, 62);
+                border: 1px solid {C.BORDER};
                 border-radius: 14px;
                 padding: 10px;
                 selection-background-color: {C.PRI_GHO};
             }}
             QTextEdit#minderGlassTranscript:focus {{
-                border: 1px solid rgba(220, 236, 252, 92);
+                border: 1px solid {C.BORDER_B};
             }}
             QTextEdit#minderGlassTranscript QScrollBar:vertical {{
-                background: transparent;
+                background: #121820;
                 width: 9px;
                 margin: 8px 2px 8px 0;
                 border: none;
             }}
             QTextEdit#minderGlassTranscript QScrollBar::handle:vertical {{
-                background: rgba(220, 236, 252, 76);
-                border-radius: 12px;
+                background: #8ea0b4;
+                border-radius: 4px;
                 min-height: 24px;
             }}
             QTextEdit#minderGlassTranscript QScrollBar::handle:vertical:hover {{
-                background: {C.PRI_DIM};
+                background: {C.PRI};
             }}
             QTextEdit#minderGlassTranscript QScrollBar::add-line:vertical,
             QTextEdit#minderGlassTranscript QScrollBar::sub-line:vertical {{
@@ -1536,39 +1554,46 @@ class SetupOverlay(QWidget):
             w.setStyleSheet(f"color: {color}; background: transparent;")
             return w
 
-        layout.addWidget(_lbl("MINDER  ·  WELCOME", 13, True))
-        layout.addWidget(_lbl("Choose the computer MINDER will run on. Providers come next.", 9, color=C.PRI_DIM))
+        layout.addWidget(_lbl("MINDER", 13, True))
+        layout.addWidget(_lbl(
+            "Elige el equipo. La clave de Gemini es opcional y no abre la sesión por sí sola.",
+            9, color=C.TEXT_DIM))
         layout.addSpacing(6)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet(f"color: {C.BORDER};"); layout.addWidget(sep)
         layout.addSpacing(4)
 
-        layout.addWidget(_lbl("GEMINI LIVE API KEY · OPTIONAL", 8, color=C.TEXT_DIM,
+        layout.addWidget(_lbl("Clave API de Google Gemini", 8, color=C.TEXT,
                                align=Qt.AlignmentFlag.AlignLeft))
+        layout.addWidget(_lbl(
+            "Sirve para Gemini Live o para Gemini como modelo de texto. "
+            "Después eliges el motor. No se muestra completa una vez guardada.",
+            8, color=C.TEXT_DIM, align=Qt.AlignmentFlag.AlignLeft))
         self._key_input = QLineEdit()
         self._key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self._key_input.setPlaceholderText("Only needed when you select Gemini Live")
+        self._key_input.setPlaceholderText("Pega la clave de Google AI Studio")
         self._key_input.setFont(QFont("Segoe UI", 10))
-        self._key_input.setFixedHeight(32)
+        self._key_input.setFixedHeight(36)
         self._key_input.setStyleSheet(f"""
             QLineEdit {{
-                background: rgba(255, 255, 255, 13); color: {C.TEXT};
-                border: 1px solid rgba(220, 236, 252, 58); border-radius: 11px; padding: 7px 11px;
+                background: {C.PANEL2}; color: {C.TEXT};
+                border: 1px solid {C.BORDER}; border-radius: 8px; padding: 7px 11px;
             }}
             QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
         """)
         layout.addWidget(self._key_input)
-        layout.addSpacing(12)
+        self._engine_choice = ""
+        layout.addSpacing(8)
 
         sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
         sep2.setStyleSheet(f"color: {C.BORDER};"); layout.addWidget(sep2)
         layout.addSpacing(4)
 
-        layout.addWidget(_lbl("OPERATING SYSTEM", 8, color=C.TEXT_DIM,
+        layout.addWidget(_lbl("Sistema operativo", 8, color=C.TEXT,
                                align=Qt.AlignmentFlag.AlignLeft))
         det_name = {"windows": "Windows", "mac": "macOS", "linux": "Linux"}[detected]
-        layout.addWidget(_lbl(f"Auto-detected: {det_name}", 8, color=C.ACC2,
+        layout.addWidget(_lbl(f"Detectado: {det_name}", 8, color=C.TEXT_DIM,
                                align=Qt.AlignmentFlag.AlignLeft))
 
         os_row = QHBoxLayout(); os_row.setSpacing(6)
@@ -1585,21 +1610,35 @@ class SetupOverlay(QWidget):
         self._sel(detected)
         layout.addSpacing(12)
 
-        init_btn = QPushButton("Continue to MINDER")
+        init_btn = QPushButton("Continuar sin cambiar el motor")
         init_btn.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
         init_btn.setFixedHeight(36)
         init_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         init_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(183, 220, 245, 18); color: {C.PRI};
-                border: 1px solid rgba(183, 220, 245, 110); border-radius: 11px;
+                background: {C.PANEL2}; color: {C.TEXT};
+                border: 1px solid {C.BORDER}; border-radius: 8px;
             }}
             QPushButton:hover {{
-                background: rgba(183, 220, 245, 32); border: 1px solid {C.PRI};
+                border: 1px solid {C.PRI}; color: {C.WHITE};
             }}
         """)
         init_btn.clicked.connect(self._submit)
         layout.addWidget(init_btn)
+        live_btn = QPushButton("Continuar con Gemini Live")
+        live_btn.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        live_btn.setFixedHeight(36)
+        live_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        live_btn.setStyleSheet(init_btn.styleSheet())
+        live_btn.clicked.connect(lambda: self._choose_engine("live"))
+        layout.addWidget(live_btn)
+        text_btn = QPushButton("Continuar con Gemini como modelo de texto")
+        text_btn.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        text_btn.setFixedHeight(36)
+        text_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        text_btn.setStyleSheet(init_btn.styleSheet())
+        text_btn.clicked.connect(lambda: self._choose_engine("text"))
+        layout.addWidget(text_btn)
 
     def _sel(self, key: str):
         self._sel_os = key
@@ -1634,9 +1673,13 @@ class SetupOverlay(QWidget):
                 self._key_input.styleSheet() +
                 f" QLineEdit {{ border: 1px solid {C.RED}; }}"
             )
-            self._key_input.setPlaceholderText("A Gemini Live key is required for the selected engine")
+            self._key_input.setPlaceholderText("Gemini Live necesita una clave de Google")
             return
         self.done.emit(key, self._sel_os)
+
+    def _choose_engine(self, choice: str) -> None:
+        self._engine_choice = choice
+        self._submit()
 
 
 class HueWheel(QWidget):
@@ -4703,6 +4746,7 @@ class MainWindow(QMainWindow):
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
     _live_sig       = pyqtSignal(str)
     _live_clear_sig = pyqtSignal()
+    _conn_sig       = pyqtSignal(str, str)
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -4729,6 +4773,7 @@ class MainWindow(QMainWindow):
         )
 
         self.on_text_command   = None
+        self.on_retry_pending  = None
         self.on_remote_clicked = None   # callable: () -> (url, key) | None
         self.on_interrupt      = None   # callable: () -> None — stop MINDER mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
@@ -4748,10 +4793,9 @@ class MainWindow(QMainWindow):
         self._customize_overlay: CustomizeOverlay | None = None
 
         central = QWidget()
-        central.setStyleSheet(
-            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
-            "stop:0 #071018, stop:0.42 #0d1a2b, stop:1 #143044);"
-        )
+        central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        central.setAutoFillBackground(True)
+        central.setStyleSheet(f"background: {C.BG};")
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
@@ -4781,12 +4825,12 @@ class MainWindow(QMainWindow):
         _cam_v.setSpacing(0)
         _cam_hdr = QHBoxLayout()
         _cam_hdr.setContentsMargins(8, 5, 8, 5)
-        _cam_title = QLabel("◈  CAMERA FEED")
+        _cam_title = QLabel("Cámara")
         _cam_title.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
         _cam_title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         _cam_hdr.addWidget(_cam_title)
         _cam_hdr.addStretch()
-        _cam_x = QPushButton("  CLOSE")
+        _cam_x = QPushButton("Cerrar")
         _cam_x.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
         _cam_x.setCursor(Qt.CursorShape.PointingHandCursor)
         _cam_x.setStyleSheet(f"""
@@ -4998,6 +5042,8 @@ class MainWindow(QMainWindow):
         self._review_sig.connect(self._show_review)
         self._live_sig.connect(self._queue_live_reply)
         self._live_clear_sig.connect(self._clear_live_reply)
+        self._conn_sig.connect(self._apply_connection)
+        self._conn_phase = "starting"
         self._live_timer = QTimer(self)
         self._live_timer.setSingleShot(True)
         self._live_timer.setInterval(90)
@@ -5718,7 +5764,7 @@ class MainWindow(QMainWindow):
         self._drawer_btn.setFixedSize(62, 28)
         self._drawer_btn.setFont(_ui_font(8, True))
         self._drawer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._drawer_btn.setToolTip("Settings & Controls")
+        self._drawer_btn.setToolTip("Ajustes que se configuran una vez")
         self._drawer_btn.setStyleSheet(f"""
             QPushButton {{
                 background: transparent; color: {C.TEXT_DIM};
@@ -5728,7 +5774,7 @@ class MainWindow(QMainWindow):
             QPushButton:checked {{ color: {C.PRI}; border-color: {C.PRI}; background: {C.PRI_GHO}; }}
         """)
         self._drawer_btn.setCheckable(True)
-        self._drawer_btn.setToolTip("Setup — things you set once")
+        self._drawer_btn.setToolTip("Ajustes que se configuran una vez")
         self._drawer_btn.clicked.connect(self._toggle_drawer)
         lay.addWidget(self._drawer_btn)
 
@@ -5742,7 +5788,7 @@ class MainWindow(QMainWindow):
         self._ctrl_btn.setFixedSize(52, 28)
         self._ctrl_btn.setFont(_ui_font(8, True))
         self._ctrl_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ctrl_btn.setToolTip("Controls — the everyday switches")
+        self._ctrl_btn.setToolTip("Controles de uso diario")
         self._ctrl_btn.setStyleSheet(self._drawer_btn.styleSheet())
         self._ctrl_btn.setCheckable(True)
         self._ctrl_btn.clicked.connect(self._toggle_controls)
@@ -5768,7 +5814,10 @@ class MainWindow(QMainWindow):
         right_col = QVBoxLayout(); right_col.setSpacing(2)
         self._state_lbl = QLabel("Iniciando")
         self._state_lbl.setFont(_ui_font(8, True))
-        self._state_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
+        self._state_lbl.setStyleSheet(
+            f"color: {C.TEXT}; background: {C.PANEL2}; "
+            f"border: 1px solid {C.BORDER}; border-radius: 8px; padding: 2px 8px;"
+        )
         self._state_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._state_lbl)
         self._clock_lbl = QLabel("00:00:00")
@@ -5808,22 +5857,26 @@ class MainWindow(QMainWindow):
                           f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 4px;")
         lay.addWidget(hdr)
 
+        from core.icon_shapes import SECTION_ICONS
+        from ui_icons import qicon
         self._nav_buttons = {}
         nav_style = f"""
             QPushButton {{
-                background: transparent; color: {C.TEXT_MED};
-                border: 1px solid transparent; border-radius: 12px;
+                background: {C.PANEL}; color: {C.TEXT};
+                border: 1px solid {C.BORDER}; border-radius: 8px;
                 text-align: left; padding: 0 8px;
             }}
-            QPushButton:hover {{ color: {C.WHITE}; border-color: {C.BORDER}; }}
+            QPushButton:hover {{ color: {C.WHITE}; border-color: {C.PRI}; }}
             QPushButton:checked {{
-                color: {C.WHITE}; background: rgba(183, 220, 245, 28);
-                border-color: rgba(220, 236, 252, 80);
+                color: {C.DARK}; background: {C.PRI};
+                border-color: {C.PRI};
             }}
         """
         for key, label in SECTIONS:
             button = QPushButton(label)
             button.setObjectName(f"nav_{key}")
+            button.setIcon(qicon(SECTION_ICONS[key], C.TEXT, 16))
+            button.setIconSize(QSize(16, 16))
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFont(_ui_font(9, True))
@@ -5914,11 +5967,11 @@ class MainWindow(QMainWindow):
         self._interrupt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._interrupt_btn.setStyleSheet(f"""
             QPushButton {{
-                background: rgba(48, 16, 28, 210); color: {C.MUTED_C};
-                border: 1px solid rgba(238, 130, 150, 140); border-radius: 12px;
+                background: #3a242c; color: {C.MUTED_C};
+                border: 1px solid #c47888; border-radius: 12px;
             }}
             QPushButton:hover {{
-                background: rgba(72, 18, 34, 230); color: #ffd0d8;
+                background: #4a2832; color: #ffd0d8;
             }}
         """)
         self._interrupt_btn.clicked.connect(self._do_interrupt)
@@ -7409,7 +7462,7 @@ class MainWindow(QMainWindow):
         mean 'the conversation has to be rebuilt', main.py already keeps the
         transcript across such a rebuild through session resumption, and one
         path that is known to work is better than two that look alike."""
-        self._log.append_log("SYS: Engine settings saved — reconnecting.")
+        self._log.append_log("SYS: Ajustes del motor guardados. Reconectando la sesión.")
         if self.on_audio_device_change:
             self.on_audio_device_change()
 
@@ -7556,15 +7609,31 @@ class MainWindow(QMainWindow):
         if self.on_text_command:
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
+    def _apply_connection(self, phase: str, detail: str) -> None:
+        from core.connection_status import label as connection_label
+        self._conn_phase = phase or "starting"
+        self._conn_detail = detail or ""
+        self._refresh_status_chip()
+        ctl = getattr(self, "_workspace_ctl", None)
+        if ctl is not None:
+            ctl.set_connection(self._conn_phase, self._conn_detail)
+
+    def _refresh_status_chip(self) -> None:
+        from core.connection_status import label as connection_label
+        from ui_workspace import state_label
+        talk = state_label(getattr(self.hud, "state", ""))
+        self._state_lbl.setText(f"{connection_label(getattr(self, '_conn_phase', 'starting'))} · {talk}")
+
+    def set_connection(self, phase: str, detail: str = "") -> None:
+        self._conn_sig.emit(str(phase or ""), str(detail or "")[:240])
+
     def _apply_state(self, state: str):
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
         ctl = getattr(self, "_workspace_ctl", None)
         if ctl is not None:
             ctl.set_state(state)
-        elif hasattr(self, "_state_lbl"):
-            from ui_workspace import state_label
-            self._state_lbl.setText(state_label(state))
+        self._refresh_status_chip()
 
     def _check_config(self) -> bool:
         from memory.config_manager import is_initial_setup_complete
@@ -7590,16 +7659,30 @@ class MainWindow(QMainWindow):
             data["gemini_api_key"] = key.strip()
         data["os_system"] = os_name
         save_config(data)
+        overlay = getattr(self, "_overlay", None)
+        choice = getattr(overlay, "_engine_choice", "") if overlay is not None else ""
+        if key.strip():
+            try:
+                from core.gemini_setup import choose_engine, save_gemini_key
+                self._log.append_log("SYS: " + save_gemini_key(key))
+                if choice in ("live", "text"):
+                    result = choose_engine(choice)
+                    self._log.append_log("SYS: " + result["message"])
+                else:
+                    self._log.append_log(
+                        "SYS: La clave quedó guardada. El motor no cambió. "
+                        "Elige Gemini Live o Gemini como modelo de texto en Proveedores."
+                    )
+            except Exception as exc:
+                self._log.append_log(f"ERR: No se pudo guardar Gemini — {type(exc).__name__}")
         self._ready = True
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
-        self._apply_state("LISTENING")
+        if hasattr(self, "set_connection"):
+            self.set_connection("starting", "Configuración guardada. Conectando cuando el motor esté listo.")
         self._assistant_name = _read_full_config().get("assistant_name", "MINDER") or "MINDER"
-        self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
-        # A fresh provider-pipeline install has no LLM yet. Open its setup
-        # panel automatically so the user is not left at a listening HUD
-        # while the run loop waits for a provider that has not been chosen.
+        self._log.append_log(f"SYS: Sistema listo. Equipo={os_name.upper()}.")
         try:
             from memory.config_manager import get_pipeline, get_provider_mode
             pipe = get_pipeline()
@@ -7837,6 +7920,17 @@ class JarvisUI:
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)
+
+    def set_connection(self, phase: str, detail: str = "") -> None:
+        self._win.set_connection(phase, detail)
+
+    @property
+    def on_retry_pending(self):
+        return self._win.on_retry_pending
+
+    @on_retry_pending.setter
+    def on_retry_pending(self, cb):
+        self._win.on_retry_pending = cb
 
     def write_log(self, text: str):
         self._win._log_sig.emit(text)

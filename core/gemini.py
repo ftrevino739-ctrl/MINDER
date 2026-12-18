@@ -346,6 +346,13 @@ def api_key(refresh: bool = False) -> str:
         return _cached_key
 
 
+def clear_key_cache() -> None:
+    """Drop the cached Gemini key after the user saves or deletes one."""
+    global _cached_key
+    with _key_lock:
+        _cached_key = None
+
+
 def client(timeout_ms: int = DEFAULT_TIMEOUT_MS, key: str = ""):
     """A configured genai.Client with a deadline on it. Raises if there is no
     key, because a caller that cannot work without one should say so."""

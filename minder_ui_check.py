@@ -51,16 +51,17 @@ def main() -> int:
         if transcript is None:
             raise RuntimeError("MINDER transcript widget was not constructed")
         if transcript.objectName() != "minderGlassTranscript":
-            raise RuntimeError("Transcript is missing its Liquid Glass identity")
-        if not transcript.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
-            raise RuntimeError("Transcript surface is not configured as translucent")
-        if "border-radius: 14px" not in transcript.styleSheet():
-            raise RuntimeError("Transcript does not have its rounded glass treatment")
+            raise RuntimeError("Transcript is missing its surface identity")
+        if transcript.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
+            raise RuntimeError("Transcript is translucent; the HUD would show through the text")
+        sheet = transcript.styleSheet()
+        compact = sheet.replace(" ", "")
+        if "border-radius:14px" not in compact or "background:#" not in compact:
+            raise RuntimeError("Transcript is not an opaque rounded surface")
 
-        # The four fixed regions form the frame around the centre HUD. They use
-        # translucent fills and fine dividers, but intentionally no drop-shadow
-        # effects: shadows on layout-owned, full-height panels are clipped and
-        # add needless work to every resize.
+        # The four frame regions stay opaque. A translucent frame lets the HUD
+        # show through labels. Drop shadows stay off these layout panels because
+        # Qt clips them.
         frame_surfaces = {
             "header": getattr(window, "_header_panel", None),
             "left sidebar": getattr(window, "_left_panel", None),
@@ -71,9 +72,11 @@ def main() -> int:
             if surface is None:
                 raise RuntimeError(f"MINDER {label} surface was not retained")
             if surface.objectName() != "minderGlassSurface":
-                raise RuntimeError(f"MINDER {label} is missing its glass identity")
-            if not surface.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
-                raise RuntimeError(f"MINDER {label} is not translucent")
+                raise RuntimeError(f"MINDER {label} is missing its surface identity")
+            if surface.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
+                raise RuntimeError(f"MINDER {label} is translucent")
+            if "background:#" not in surface.styleSheet().replace(" ", ""):
+                raise RuntimeError(f"MINDER {label} has no solid background")
             if surface.graphicsEffect() is not None:
                 raise RuntimeError(f"MINDER {label} unexpectedly has a shadow effect")
 
@@ -101,6 +104,14 @@ def main() -> int:
                 raise RuntimeError(f"{label} header does not span the client width")
             if window._footer_panel.width() != central.width():
                 raise RuntimeError(f"{label} footer does not span the client width")
+
+        from ui_workspace import SECTIONS
+        for key, label in SECTIONS:
+            button = window._nav_buttons.get(key)
+            if button is None or button.text() != label:
+                raise RuntimeError(f"Section {key} is missing its label")
+            if button.icon().isNull():
+                raise RuntimeError(f"Section {key} is missing its drawn icon")
 
         check_layout(window.minimumWidth(), window.minimumHeight(), "minimum-size")
         check_layout(980, 700, "default-size")
@@ -161,14 +172,19 @@ def main() -> int:
 
             worker.session = None
             worker._on_text_command("No enviar mientras conecta")
-            if not any("still connecting" in line.lower() for line in logs):
-                raise RuntimeError("Disconnected text command failed silently")
+            if not any("espera" in line.lower() for line in logs):
+                raise RuntimeError("Disconnected text command was discarded")
+            pending = worker._outbound.pending()
+            if len(pending) != 1 or pending[0]["text"] != "No enviar mientras conecta":
+                raise RuntimeError(f"Queued text was not retained: {pending!r}")
+            if len(received) != 1:
+                raise RuntimeError("A message was sent before a session existed")
 
             failed = threading.Event()
 
             def capture_failure(message):
                 logs.append(message)
-                if "could not be delivered" in message.lower():
+                if "no llegó" in message.lower() or "could not be delivered" in message.lower():
                     failed.set()
 
             class BrokenSession:
@@ -282,9 +298,12 @@ def main() -> int:
             if panel.objectName() != "minderGlassSurface":
                 raise RuntimeError(
                     f"{type(panel).__name__} did not receive the glass surface")
-            if not panel.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
+            if panel.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
                 raise RuntimeError(
-                    f"{type(panel).__name__} is not configured as translucent")
+                    f"{type(panel).__name__} is translucent")
+            if "background:#" not in panel.styleSheet().replace(" ", ""):
+                raise RuntimeError(
+                    f"{type(panel).__name__} has no solid background")
             if panel.graphicsEffect() is None:
                 raise RuntimeError(
                     f"{type(panel).__name__} is missing its depth shadow")
@@ -298,13 +317,14 @@ def main() -> int:
         print(f"[OK] Qt application: {QApplication.instance() is app}")
         print(f"[OK] Main window: {window.windowTitle()}")
         print("[OK] HUD and central content: constructed")
-        print("[OK] Liquid Glass transcript surface: constructed")
-        print("[OK] Four main-window frame surfaces: translucent")
+        print("[OK] Opaque transcript surface: constructed")
+        print("[OK] Four main-window frame surfaces: opaque")
         print("[OK] Minimum/default window layouts: non-overlapping")
         print("[OK] Queued state update: delivered")
         print("[OK] Text dispatch: connected, disconnected, failed, and asleep states")
         print("[OK] Wake restore: failure stays LISTENING; ready detector enters SLEEPING")
-        print("[OK] Nine glass overlays: constructed with safe fixtures")
+        print("[OK] Ten sections: labelled and drawn icons")
+        print("[OK] Nine opaque overlays: constructed with safe fixtures")
         print("RESULT: MINDER DESKTOP UI STARTUP PASSED")
         return 0
     finally:
