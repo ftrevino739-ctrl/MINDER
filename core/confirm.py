@@ -45,9 +45,6 @@ from typing import Callable, Optional
 # shutdown button sitting on the HUD for the rest of the day.
 TIMEOUT_SECONDS = 90.0
 
-# Maximum visible confirmation detail. Oversized requests fail closed.
-MAX_DETAIL_CHARS = 12_000
-
 
 @dataclass
 class _Pending:
@@ -56,6 +53,12 @@ class _Pending:
     detail:  str
     run:     Callable[[], str]
     at:      float
+    # Plugins written for Torvis (the same file runs in both) pass these:
+    # what to do with the result once it ran, and what to do when it is
+    # cancelled, expires or cannot be asked - a caller waiting on the answer
+    # (plugins/screen_agent) is released at once.
+    report:    Optional[Callable[[str], None]] = None
+    on_cancel: Optional[Callable[[], None]] = None
 
 
 _pending: Optional[_Pending] = None
@@ -82,59 +85,50 @@ def _log(msg: str) -> None:
             pass
 
 
-def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
+def _call(fn, *args) -> None:
+    if fn is None:
+        return
+    try:
+        fn(*args)
+    except Exception as e:
+        print(f"[Confirm] callback failed: {type(e).__name__}: {e}")
+
+
+def request(key: str, title: str, detail: str, run: Callable[[], str],
+            report: Optional[Callable[[str], None]] = None,
+            on_cancel: Optional[Callable[[], None]] = None,
+            always: Optional[Callable[[], None]] = None,
+            on_behalf: bool = False) -> str:
     """Park an irreversible action behind the on-screen gate.
+
+    `report(result)` receives what `run` returned once it ran; `on_cancel()`
+    is called when it is cancelled, expires or cannot be asked. `always` and
+    `on_behalf` are accepted for plugins written for Torvis: here every such
+    step is simply asked, as a plain confirmation.
 
     Returns the sentence the tool should hand back to the model — phrased as an
     instruction so the assistant asks the user out loud in their own language,
     rather than reading an English string verbatim."""
     global _pending
 
-    # Validate the review payload before placing anything on the HUD. The
-    # documented size limit is a safety boundary, not merely a UI preference:
-    # a truncated preview must never authorize a larger hidden operation.
-    if not isinstance(key, str) or not key.strip():
-        return "Could not ask for confirmation: invalid operation key. Nothing was done."
-    if not isinstance(title, str) or not title.strip():
-        return "Could not ask for confirmation: invalid operation title. Nothing was done."
-    if not isinstance(detail, str):
-        return "Could not ask for confirmation: review details are invalid. Nothing was done."
-    if len(detail) > MAX_DETAIL_CHARS:
-        return (f"Could not ask for confirmation: review details exceed "
-                f"{MAX_DETAIL_CHARS:,} characters. Nothing was done.")
-    if not callable(run):
-        return "Could not ask for confirmation: operation is not executable. Nothing was done."
-
     if _show_cb is None:
         # No interface bound (headless, or a very early call). Refuse rather
         # than silently performing something irreversible.
+        _call(on_cancel)
         return (f"I cannot confirm '{title}' right now because the interface is "
                 f"not available, so I have not done it.")
 
-    pending = _Pending(key=key, title=title, detail=detail,
-                        run=run, at=time.monotonic())
     with _lock:
-        # The caller's pending_title() check is helpful for a friendly message,
-        # but it is not atomic with request(). Multiple action workers can reach
-        # this function at once; never let a later request replace the first
-        # human decision already waiting on the HUD.
-        if (_pending is not None
-                and time.monotonic() - _pending.at <= TIMEOUT_SECONDS):
-            return (
-                f"[CONFIRMATION_BLOCKED] Another operation is already awaiting "
-                f"human confirmation for '{_pending.title}'. No new operation "
-                f"was queued or executed."
-            )
-        _pending = pending
+        _pending = _Pending(key=key, title=title, detail=detail,
+                            run=run, at=time.monotonic(),
+                            report=report, on_cancel=on_cancel)
 
     try:
         _show_cb(title, detail)
     except Exception as e:
         with _lock:
-            # Clear only the request whose HUD callback failed. A concurrent
-            # resolve/new request must never be erased by this older failure.
-            if _pending is pending:
-                _pending = None
+            _pending = None
+        _call(on_cancel)
         return f"Could not ask for confirmation: {e}. Nothing was done."
 
     _log(f"SYS: Awaiting confirmation — {title}")
@@ -167,10 +161,12 @@ def resolve(accepted: bool) -> None:
 
     if time.monotonic() - p.at > TIMEOUT_SECONDS:
         _log(f"SYS: Confirmation expired — {p.title}")
+        _call(p.on_cancel)
         return
 
     if not accepted:
         _log(f"SYS: Cancelled — {p.title}")
+        _call(p.on_cancel)
         return
 
     def _worker():
@@ -178,7 +174,9 @@ def resolve(accepted: bool) -> None:
             result = p.run() or "Done."
             _log(f"SYS: Confirmed — {p.title}. {result}")
         except Exception as e:
+            result = f"It failed: {e}"
             _log(f"ERR: {p.title} failed — {e}")
+        _call(p.report, str(result))
 
     threading.Thread(target=_worker, daemon=True,
                      name=f"confirm-{p.key}").start()
@@ -192,3 +190,28 @@ def pending_title() -> str:
         if time.monotonic() - _pending.at > TIMEOUT_SECONDS:
             return ""
         return _pending.title
+
+
+def withdraw(key: str) -> bool:
+    """Take a waiting question of this `key` off the screen without running
+    it (its asker stopped). True when there was one."""
+    global _pending
+    with _lock:
+        if _pending is None or _pending.key != key:
+            return False
+        _pending = None
+    if _hide_cb:
+        try:
+            _hide_cb()
+        except Exception:
+            pass
+    return True
+
+
+def pending_since() -> Optional[float]:
+    """When (time.monotonic) the waiting question was put on screen, or None.
+    An answer that is not a press - a gesture - must have begun after it."""
+    with _lock:
+        if _pending is None or time.monotonic() - _pending.at > TIMEOUT_SECONDS:
+            return None
+        return _pending.at

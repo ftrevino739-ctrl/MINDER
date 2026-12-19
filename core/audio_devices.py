@@ -335,18 +335,8 @@ def prefetch() -> None:
 
 def list_devices(kind: str, refresh: bool = False) -> list[str]:
     """Device names for 'input' or 'output'. Falls back to a synchronous query
-    if the prefetch has not landed yet — correctness over the cache.
-
-    A refresh also invalidates host-API transport probes. A probe can fail while
-    a USB headset is being unplugged/reconnected; keeping that negative result
-    forever would hide the API even after the device comes back.
-    """
+    if the prefetch has not landed yet — correctness over the cache."""
     global _cache
-    if refresh:
-        # Device topology may have changed. Re-measure instead of preserving a
-        # transient "unusable" result from the previous enumeration.
-        _probe_results.clear()
-        _chosen_api.update({"input": None, "output": None})
     with _cache_lock:
         cached = None if refresh else _cache
     if cached is None:
@@ -542,41 +532,6 @@ def play_tone(name: str, seconds: float = 0.6) -> dict:
     except Exception as e:
         return {"ok": False, "verdict": f"This output could not be played: {e}"}
     return {"ok": True, "verdict": "Tone played. Did you hear it?"}
-
-
-def play_pcm(pcm: bytes, name: str = "", sample_rate: int = 24000) -> dict:
-    """Play mono signed 16-bit PCM through the selected output device.
-
-    Like play_tone, this is a human confirmation test: software can verify
-    that audio was submitted to PortAudio, but it cannot hear the speaker.
-    """
-    if not isinstance(pcm, (bytes, bytearray, memoryview)) or not pcm:
-        return {"ok": False, "verdict": "The voice provider returned no audio."}
-    pcm = bytes(pcm)
-    if len(pcm) % 2:
-        return {"ok": False, "verdict": "The voice returned an incomplete 16-bit audio sample."}
-    try:
-        rate = int(sample_rate)
-        if not 8000 <= rate <= 192000:
-            raise ValueError("unsupported playback sample rate")
-        import numpy as np
-        import sounddevice as sd
-
-        samples = np.frombuffer(pcm, dtype="<i2")
-        if samples.size == 0:
-            return {"ok": False, "verdict": "The voice provider returned no audio."}
-        requested = (name or "").strip()
-        idx = resolve(requested, "output")
-        if requested and requested != DEFAULT_LABEL and idx is None:
-            return {"ok": False, "verdict": (
-                f"Selected output device '{requested}' is unavailable. "
-                "Choose another speaker or System default."
-            )}
-        sd.play(samples, samplerate=rate, device=idx)
-        sd.wait()
-    except Exception as e:
-        return {"ok": False, "verdict": f"The voice sample could not be played: {e}"}
-    return {"ok": True, "verdict": "Voice sample sent to the selected speakers. Did you hear it?"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -1,16 +1,13 @@
 """
 Plugin discovery, validation, collision detection, and dispatch.
 
-Discovery runs once and parses literal PLUGIN metadata with the Python AST. It
-does not import or execute plugin modules. A plugin is OFF until the user enables
-the exact source hash in Plugin Manager. Its module is loaded only on first
-invocation after explicit approval, and only the bytes matching that hash execute.
-Enable/disable state is re-read from config for each tool declaration and dispatch.
+Discovery runs once (JarvisLive.__init__ calls discover_plugins()); the resulting
+PluginRegistry is cached for the process lifetime. Enable/disable state is re-read
+from config on every call to get_tool_declarations() / run() / list_for_ui(), so
+toggling a plugin does not require restarting the app or re-importing anything.
 """
 from __future__ import annotations
 
-import ast
-import hashlib
 import importlib.util
 import inspect
 import re
@@ -64,15 +61,17 @@ class PluginRecord:
     behavior: Optional[str] = None    # None = the API's default (blocking)
     scheduling: Optional[str] = None  # None = the API's default (WHEN_IDLE)
     # Read by providers/schema.py when a small model gets a tool budget; never
-    # sent to any API — the tool-schema adapter strips both before provider requests.
+    # sent to any API — main.py strips both before the Gemini config is built.
     #   tier   "core" | "extra" — this file's own opinion of whether it should
     #          survive a tight budget, instead of that being decided by the
     #          order files happen to be discovered in.
     #   brief  a short description used in place of the long one when a budget
-    #          is in force. Nothing is deleted: the selected provider still gets the full text.
+    #          is in force. Nothing is deleted: Gemini still gets the full text.
     tier: Optional[str] = None
     brief: Optional[str] = None
-    source_sha256: str = ""
+    # The plugin does something JARVIS already does itself (e.g. Torvis's
+    # dev_agent): not loaded, and not a fault either.
+    builtin: bool = False
 
 
 class PluginRegistry:
@@ -86,13 +85,12 @@ class PluginRegistry:
         # the user has to know about are sent to it. Defaults to dropping them,
         # which keeps every existing single-sink caller working unchanged.
         self._notify = notify or (lambda _msg: None)
-        self._plugins_dir = Path("plugins")
 
     # -- called by main.py at LiveConnectConfig build time --
     def get_tool_declarations(self) -> list[dict]:
         decls = []
         for name, rec in self._plugins.items():
-            if get_plugin_enabled(name, rec.source_sha256):
+            if get_plugin_enabled(name):
                 decl = {
                     "name": rec.name,
                     "description": rec.description,
@@ -123,67 +121,41 @@ class PluginRegistry:
         rec = self._plugins.get(name)
         if rec is None or not rec.valid:
             return f"Plugin '{name}' is not available."
-        if not get_plugin_enabled(name, rec.source_sha256):
+        if not get_plugin_enabled(name):
             return f"The '{name}' plugin is currently disabled."
-
-        # A plugin's Python module is imported only after the user has explicitly
-        # enabled it and the source still matches the bytes inspected at startup.
-        if rec.run is None:
-            path = self._plugins_dir / rec.file
-            module_name = f"plugins.{path.stem}"
-            try:
-                source = path.read_bytes()
-                if hashlib.sha256(source).hexdigest() != rec.source_sha256:
-                    return (
-                        f"Plugin '{name}' changed after discovery. Restart MINDER "
-                        "to review the new file before enabling it."
-                    )
-                spec = importlib.util.spec_from_file_location(module_name, path)
-                if spec is None or spec.loader is None:
-                    raise ImportError("could not build import spec")
-                module = importlib.util.module_from_spec(spec)
-                sys.modules[module_name] = module
-                try:
-                    # Compile the exact bytes whose hash was approved. Using the
-                    # loader's exec_module() would re-read the path and leave a
-                    # time-of-check/time-of-use window for a swapped file.
-                    approved_source = source.decode("utf-8")
-                    code = compile(
-                        approved_source, str(path), "exec", dont_inherit=True,
-                    )
-                    exec(code, module.__dict__)
-                except Exception:
-                    sys.modules.pop(module_name, None)
-                    raise
-
-                loaded = _validate(module, rec.file)
-                if (
-                    not loaded.valid
-                    or loaded.name != rec.name
-                    or loaded.description != rec.description
-                    or loaded.parameters != rec.parameters
-                ):
-                    sys.modules.pop(module_name, None)
-                    return (
-                        f"Plugin '{name}' runtime metadata did not match the "
-                        "metadata reviewed at startup. Nothing was run."
-                    )
-                rec.run = loaded.run
-                rec.settings = loaded.settings
-            except Exception as e:
-                sys.modules.pop(module_name, None)
-                message = _load_error(path, self._plugins_dir, e)
-                self._logger(f"Plugin '{name}' failed to load: {message}")
-                self._notify(f"Plugin '{name}' failed to load — see the console.")
-                return f"Plugin '{name}' could not be loaded: {message}"
-
         try:
             return _call_run(rec.run, parameters, player, session_memory) or "Done."
         except Exception as e:
             self._logger(f"Plugin '{name}' crashed during run(): {e}")
             self._notify(f"Plugin '{name}' failed — see the console for details.")
             traceback.print_exc()
-            return f"Plugin '{name}' failed: {e}"
+            return f"Sir, the '{name}' plugin failed: {e}"
+
+    # -- called by ui.py's settings tab to render per-plugin config forms --
+    def settings_schemas(self) -> list[dict]:
+        """One entry per settings SECTION, for enabled plugins that declare a
+        PLUGIN_SETTINGS schema. Sections are deduped by namespace so a suite of
+        plugins sharing one namespace (e.g. the printer trio) shows a single
+        form. Current stored values are merged in so the UI can pre-fill fields.
+        """
+        seen: set[str] = set()
+        out: list[dict] = []
+        for name, rec in self._plugins.items():
+            if not rec.settings or not get_plugin_enabled(name):
+                continue
+            ns = rec.settings.get("namespace") or rec.name
+            if ns in seen:
+                continue
+            seen.add(ns)
+            out.append({
+                "plugin":    rec.name,
+                "namespace": ns,
+                "title":     rec.settings.get("title") or rec.name,
+                "fields":    rec.settings.get("fields", []),
+                "values":    get_plugin_config(ns),
+                "action":    rec.settings.get("action"),   # optional test/connect button
+            })
+        return out
 
     # -- called by ui.py's Plugin Manager overlay --
     def list_for_ui(self) -> list[dict]:
@@ -195,8 +167,8 @@ class PluginRegistry:
                 "file": rec.file,
                 "valid": rec.valid,
                 "error": rec.error,
-                "enabled": get_plugin_enabled(rec.name, rec.source_sha256) if rec.valid else False,
-                "source_sha256": rec.source_sha256,
+                "builtin": rec.builtin,
+                "enabled": get_plugin_enabled(rec.name) if rec.valid else False,
             })
         return out
 
@@ -278,6 +250,17 @@ def _is_first_party(top: str, plugins_dir: Path) -> bool:
         return False
 
 
+# Import name -> the name pip installs it by, where the two differ.
+_PIP_NAMES = {
+    "cv2": "opencv-python", "PIL": "pillow", "yt_dlp": "yt-dlp", "bs4": "beautifulsoup4",
+    "yaml": "pyyaml", "docx": "python-docx", "fitz": "pymupdf", "sklearn": "scikit-learn",
+    "serial": "pyserial", "dateutil": "python-dateutil", "googleapiclient": "google-api-python-client",
+    "google_auth_oauthlib": "google-auth-oauthlib", "win32api": "pywin32", "win32gui": "pywin32",
+    "win32con": "pywin32", "win32clipboard": "pywin32", "pythoncom": "pywin32",
+    "paho": "paho-mqtt", "speech_recognition": "SpeechRecognition", "ddgs": "ddgs",
+}
+
+
 def _load_error(path: Path, plugins_dir: Path, exc: Exception) -> str:
     """Turn an import failure into something the person who downloaded the file
     can act on.
@@ -312,80 +295,12 @@ def _load_error(path: Path, plugins_dir: Path, exc: Exception) -> str:
                         f"something to install — your copy doesn't have it, so it "
                         f"comes with a newer version. Update the app; there is "
                         f"nothing to pip install.")
+            # The name a package is imported by is not always the name it is
+            # installed by: "pip install cv2" finds nothing (or a stranger).
+            package = _PIP_NAMES.get(missing[0], missing[0])
             return (f"Needs a package that is not installed: "
-                    f"pip install {missing[0]}")
+                    f"pip install {package}")
     return f"Failed to load: {exc}"
-
-
-def _static_constant(tree: ast.Module, name: str):
-    """Read a module-level literal assignment without executing plugin code."""
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            if any(isinstance(target, ast.Name) and target.id == name
-                   for target in node.targets):
-                return ast.literal_eval(node.value)
-        elif isinstance(node, ast.AnnAssign):
-            if isinstance(node.target, ast.Name) and node.target.id == name:
-                return ast.literal_eval(node.value)
-    raise ValueError(f"Missing literal {name} assignment.")
-
-
-def _inspect_plugin_file(path: Path) -> PluginRecord:
-    """Validate plugin metadata from its syntax tree; never import the file."""
-    try:
-        raw = path.read_bytes()
-        if len(raw) > 1_000_000:
-            raise ValueError("Plugin source exceeds the 1 MB inspection limit.")
-        source = raw.decode("utf-8")
-        tree = ast.parse(source, filename=str(path))
-        plugin_meta = _static_constant(tree, "PLUGIN")
-        if not isinstance(plugin_meta, dict):
-            raise ValueError("PLUGIN must be a literal dictionary.")
-        name = plugin_meta.get("name")
-        if not isinstance(name, str) or not _NAME_RE.match(name):
-            raise ValueError("PLUGIN['name'] is missing or invalid.")
-        description = plugin_meta.get("description")
-        if not isinstance(description, str) or not description.strip():
-            raise ValueError("PLUGIN['description'] is missing or empty.")
-        parameters = plugin_meta.get("parameters", dict(_DEFAULT_PARAMS))
-        if not isinstance(parameters, dict) or parameters.get("type") != "OBJECT":
-            raise ValueError("PLUGIN['parameters'] must be an OBJECT schema.")
-        if not any(
-            isinstance(node, ast.FunctionDef) and node.name == "run"
-            for node in tree.body
-        ):
-            raise ValueError("A top-level synchronous run(parameters, ...) function is required.")
-
-        settings = None
-        try:
-            candidate = _static_constant(tree, "PLUGIN_SETTINGS")
-            if isinstance(candidate, dict) and isinstance(candidate.get("fields"), list):
-                settings = candidate
-        except (ValueError, SyntaxError):
-            pass
-
-        return PluginRecord(
-            name=name,
-            description=description.strip(),
-            parameters=parameters,
-            run=None,
-            file=path.name,
-            valid=True,
-            error="",
-            settings=settings,
-            behavior=_opt_upper(plugin_meta.get("behavior"), _BEHAVIORS),
-            scheduling=_opt_upper(plugin_meta.get("scheduling"), _SCHEDULING),
-            tier=_opt_tier(plugin_meta.get("tier")),
-            brief=_opt_text(plugin_meta.get("brief")),
-            source_sha256=hashlib.sha256(raw).hexdigest(),
-        )
-    except Exception as exc:
-        return PluginRecord(
-            name=path.stem,
-            file=path.name,
-            valid=False,
-            error=f"Plugin metadata could not be safely inspected: {exc}",
-        )
 
 
 def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
@@ -402,43 +317,52 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
     valid: dict[str, PluginRecord] = {}
     all_records: list[PluginRecord] = []
 
-    files = sorted(plugins_dir.glob("*.py"), key=lambda p: p.name)
+    files = sorted(plugins_dir.glob("*.py"), key=lambda p: p.name)  # deterministic order
     for path in files:
         if path.name.startswith("_"):
             continue
+        try:
+            module_name = f"plugins.{path.stem}"
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            if spec is None or spec.loader is None:
+                raise ImportError("could not build import spec")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            try:
+                spec.loader.exec_module(module)
+            except Exception:
+                sys.modules.pop(module_name, None)
+                raise
 
-        if path.is_symlink() or path.resolve().parent != plugins_dir.resolve():
-            rec = PluginRecord(
-                name=path.stem,
-                file=path.name,
-                error="Plugin source must be a regular file directly inside the plugins folder.",
-            )
-        else:
-            rec = _inspect_plugin_file(path)
-        if rec.valid and rec.name in core_tool_names:
-            rec = PluginRecord(
-                name=rec.name, file=path.name,
-                error=f"Name '{rec.name}' collides with a core tool — rejected.",
-            )
-        elif rec.valid and rec.name in valid:
-            other = valid[rec.name].file
-            rec = PluginRecord(
-                name=rec.name, file=path.name,
-                error=f"Name '{rec.name}' already used by plugin '{other}' — rejected.",
-            )
+            rec = _validate(module, path.name)
+
+            if rec.valid and rec.name in core_tool_names:
+                rec = PluginRecord(name=rec.name, file=path.name, builtin=True,
+                                    error=f"'{rec.name}' is built into JARVIS already — "
+                                          f"the plugin file is not needed.")
+            elif rec.valid and rec.name in valid:
+                other = valid[rec.name].file
+                rec = PluginRecord(name=rec.name, file=path.name,
+                                    error=f"Name '{rec.name}' already used by plugin '{other}' — rejected.")
+
+        except Exception as e:
+            rec = PluginRecord(name=path.stem, file=path.name,
+                                error=_load_error(path, plugins_dir, e))
+            traceback.print_exc()
 
         all_records.append(rec)
         if rec.valid:
             valid[rec.name] = rec
-            logger(f"Plugin discovered (not imported): {rec.name} ({path.name})")
+            logger(f"Plugin loaded: {rec.name} ({path.name})")
+        elif rec.builtin:
+            logger(f"Plugin skipped: {path.name} — {rec.error}")
         else:
             logger(f"Plugin rejected: {path.name} — {rec.error}")
 
     notify = notify or (lambda _msg: None)
     registry = PluginRegistry(valid, logger, notify)
-    registry._plugins_dir = plugins_dir
     registry._all_records = all_records
-    rejected = len(all_records) - len(valid)
+    rejected = sum(1 for r in all_records if not r.valid and not r.builtin)
     logger(f"Plugin discovery complete: {len(valid)} active, "
            f"{rejected} rejected, {len(all_records)} total.")
     # The activity log is the user's conversation, not a boot transcript: a

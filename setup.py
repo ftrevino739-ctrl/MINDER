@@ -1,5 +1,5 @@
 """
-MINDER — one-time setup.
+MARK LIV — one-time setup.
 
 Installs the Python dependencies for THIS operating system only: the OS-specific
 packages in requirements.txt carry `sys_platform` markers, so a macOS or Linux
@@ -7,9 +7,8 @@ user never pulls Windows-only libraries (and vice-versa). Then it fetches the
 Playwright browsers needed for web automation (current-OS builds only).
 
 Two things it deliberately does NOT install:
-  * the optional local wake word (pretrained "Hey Jarvis") — one-click,
-    opt-in, from ⚙ → WAKE WORD inside the app. A custom "Hey MINDER" ONNX
-    model can be placed at models/wake/hey_minder.onnx; see WAKE_WORD.md;
+  * the optional local wake word ("Hey Jarvis") — one-click, opt-in, from
+    ⚙ → WAKE WORD inside the app;
   * anything for the avatar — the holographic head renders in software on the
     PyQt6 and numpy already listed here. No GPU, no OpenGL, no extra packages.
 """
@@ -17,16 +16,6 @@ import platform
 import subprocess
 import sys
 from pathlib import Path
-
-# Setup prints Unicode status markers. Preserve the active console encoding,
-# but escape characters it cannot represent instead of failing on cp1252.
-for _stream in (sys.stdout, sys.stderr):
-    _reconfigure = getattr(_stream, "reconfigure", None)
-    if callable(_reconfigure):
-        try:
-            _reconfigure(errors="backslashreplace")
-        except (OSError, ValueError):
-            pass
 
 OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 HERE = Path(__file__).resolve().parent
@@ -58,7 +47,7 @@ def _check_python() -> None:
               f"{MAX_PY[0]}.{MAX_PY[1]} and run setup with that.")
         return
     if v < MIN_PY:
-        print(f"\n❌ Python {v[0]}.{v[1]} detected — MINDER needs at "
+        print(f"\n❌ Python {v[0]}.{v[1]} detected — MARK LIV needs at "
               f"least Python {MIN_PY[0]}.{MIN_PY[1]}.")
         print("   Install a supported version and run setup with it, e.g.:")
         print(f"     py -{MIN_PY[0]}.{MIN_PY[1]} setup.py        (Windows)")
@@ -77,77 +66,14 @@ def _check_assets() -> None:
         )
 
 
-
-def _optional_local_runtime_menu() -> None:
-    """Offer optional local engines and speech runtimes; never install model weights silently."""
-    if not sys.stdin.isatty():
-        return
-    import shutil
-    import webbrowser
-
-    print("\nOptional local runtimes — choose several numbers separated by commas.")
-    print("Runtime installers and Python speech engines are separate from model weights.")
-    print("Model weights and Piper voices are always selected and downloaded individually.")
-    print("  1) Ollama runtime (Windows: WinGet; other OS: official download page)")
-    print("  2) LM Studio (official download page)")
-    print("  3) Jan (official download page)")
-    print("  4) llama.cpp / llama-server (official releases)")
-    print("  5) faster-whisper (local speech recognition, CPU)")
-    print("  6) Piper TTS (local neural speech)")
-    print("  7) Skip")
-    raw = input("Selections [7]: ").strip() or "7"
-    try:
-        choices = {int(part.strip()) for part in raw.split(",") if part.strip()}
-    except ValueError:
-        print("Invalid selection. Skipping optional runtimes.")
-        return
-    if 7 in choices or not choices:
-        print("Skipped optional local runtimes.")
-        return
-
-    pages = {
-        1: ("Ollama", "https://ollama.com/download"),
-        2: ("LM Studio", "https://lmstudio.ai/"),
-        3: ("Jan", "https://jan.ai/"),
-        4: ("llama.cpp", "https://github.com/ggml-org/llama.cpp/releases"),
-    }
-    for choice in sorted(choices):
-        if choice == 1 and OS == "Windows" and shutil.which("winget"):
-            try:
-                _run("Installing Ollama runtime", [shutil.which("winget"), "install", "-e", "--id", "Ollama.Ollama"])
-            except subprocess.CalledProcessError:
-                print("Ollama installation failed. Retry from https://ollama.com/download.")
-        elif choice in pages:
-            name, url = pages[choice]
-            print(f"\n{name}: opening official installer page.")
-            webbrowser.open(url)
-        elif choice == 5:
-            try:
-                _run("Installing faster-whisper", [sys.executable, "-m", "pip", "install", "faster-whisper"])
-            except subprocess.CalledProcessError:
-                print("faster-whisper installation failed; retry with: python -m pip install faster-whisper")
-        elif choice == 6:
-            try:
-                _run("Installing Piper TTS", [sys.executable, "-m", "pip", "install", "piper-tts"])
-            except subprocess.CalledProcessError:
-                print("Piper installation failed; retry with: python -m pip install piper-tts")
-        elif choice not in range(1, 7):
-            print(f"Unknown selection: {choice}")
-    print("\nLocal model weights are not bundled. Download only the model you choose.")
-    print("Examples: ollama pull qwen2.5:3b or ollama pull llama3.2:3b.")
-    print("Piper voice files are downloaded one voice at a time from TTS settings.")
-
-
 def main() -> None:
-    print(f"⚙  MINDER setup — detected OS: {OS or 'unknown'}, "
+    print(f"⚙  MARK LIV setup — detected OS: {OS or 'unknown'}, "
           f"Python {sys.version_info[0]}.{sys.version_info[1]}")
     _check_python()
 
     # requirements.txt filters OS-specific extras by itself via pip markers.
     _run("Installing Python dependencies (OS-specific extras auto-filtered)…",
          [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
-
-    _optional_local_runtime_menu()
 
     # Chromium covers Chrome/Edge/Opera/Brave/Vivaldi; Firefox for Firefox.
     # (Safari automation additionally needs: python -m playwright install webkit)
@@ -195,8 +121,8 @@ def main() -> None:
 
     print("\n✅ Setup complete!")
     print("   1) Launch it:  python main.py")
-    print("   2) Open MODEL & PROVIDERS and configure your preferred LLM, speech recognition and voice provider.")
-    print("   3) (Optional) Enable the optional wake-word detector from ⚙ → WAKE WORD (its pretrained phrase is still “Hey Jarvis”).")
+    print("   2) Paste your free Gemini API key when the setup screen appears.")
+    print("   3) (Optional) Enable 'Hey Jarvis' from ⚙ → WAKE WORD.")
 
 
 if __name__ == "__main__":

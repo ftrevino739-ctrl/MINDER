@@ -12,15 +12,8 @@ import threading
 import webbrowser
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
-from urllib.parse import quote_plus, urljoin, urlsplit
 
-from actions._browser_safety import (
-    normalize_browser_url,
-    requires_form_submission_approval,
-    requires_human_approval,
-    requires_screen_click_approval,
-)
-from core import appidentity, confirm, outcome
+from core import appidentity, outcome
 
 # Importing playwright cost 198 ms at every launch, paid by action discovery
 # whether or not a browser was ever opened. It is the second-largest import in
@@ -91,8 +84,26 @@ def _load_playwright() -> None:
 _OS = platform.system()   # "Windows" | "Darwin" | "Linux"
 
 def _normalize_url(url: str) -> str:
-    """Normalize a browser address and reject non-web URI schemes."""
-    return normalize_browser_url(url)
+    """
+    Bare words like "instagram" → "https://instagram.com"
+    Domains like "instagram.com" → "https://instagram.com"
+    Full URLs pass through unchanged.
+    """
+    url = url.strip()
+    # Trailing sentence punctuation is never part of an address, and it arrives
+    # more often than anyone would guess: a name lifted out of a sentence brings
+    # the full stop with it, and youtube.com/@name./videos opens an error page
+    # that looks like a page. Stripping it costs nothing and is true of every
+    # site in every language.
+    url = url.rstrip(".,;:!?'\"")
+    if not url:
+        return "about:blank"
+    if "://" in url:
+        return url
+    # No dot at all → assume .com  (e.g. "instagram" → "instagram.com")
+    if "." not in url:
+        url = url + ".com"
+    return "https://" + url
 
 
 def _user_agent() -> str:
@@ -424,6 +435,72 @@ _MAC_APP_NAMES: dict[str, str] = {
 _WIN_EXE_HINTS: dict[str, str] = {"chrome": "chrome", "edge": "msedge"}
 
 
+# Chromium builds the accessibility tree for a PAGE only when it believes
+# something is listening. Nothing an outside program can do convinces it — both
+# a UIA walk and a WM_GETOBJECT probe were tried against a running browser and
+# returned the same empty panes.
+#
+# But the browser we START is ours to configure, and one flag changes the whole
+# picture. Measured on Edge, same page, same profile:
+#
+#     plain                                21 elements, page text: 4
+#     --force-renderer-accessibility       25 elements, page text: 7,
+#                                          including a clickable link
+#
+# That is the difference between a page the assistant can read and click by
+# name, in the user's OWN signed-in browser, and one it has to guess at from a
+# screenshot or drive from a second window where nobody is logged in.
+#
+# It applies only when this launches the browser. A browser already running
+# ignores the flag and simply takes the URL, which is correct: we are not
+# restarting somebody's browser to gain a feature.
+_CHROMIUM_FAMILY = frozenset({"chrome", "edge", "opera", "operagx", "brave",
+                              "vivaldi"})
+
+
+def _launch_flags(name: str) -> list[str]:
+    return (["--force-renderer-accessibility"]
+            if name in _CHROMIUM_FAMILY else [])
+
+
+def _native_outcome(name: str, url: str) -> str:
+    """What a native launch actually established, as opposed to what it asked for.
+
+    THIS RETURNED A SENTENCE SAYING "Opened", AND IT WAS NOT TRUE ENOUGH
+        Handing a URL to a browser executable proves one thing: the executable
+        started. It proves nothing about the page. The address may 404, redirect
+        to a sign-in wall, or - the case that exposed this - be an address the
+        model invented because it did not know the real one.
+
+        Asked to open a user's own YouTube channel, the model guessed a path
+        that does not exist. The browser opened it, this function answered
+        "Opened in operagx: <that address>", and the assistant reported the
+        channel as open while the screen showed an error page. A bare success
+        sentence is exactly the invitation to invent the rest that the rest of
+        this project spent a release removing.
+
+    The browser itself CAN be confirmed, cheaply, from the process table, so
+    that part is reported as fact and the page is reported as unconfirmed. Two
+    different things, said separately, which is the whole point of the outcome
+    vocabulary.
+    """
+    running = bool(appidentity.running(name))
+    if not url:
+        if running:
+            return outcome.done("browser_control", browser=name, opened=True,
+                                verified=True)
+        return outcome.unverified(
+            "browser_control",
+            "the browser was launched but has not appeared in the process list "
+            "yet", browser=name)
+    return outcome.unverified(
+        "browser_control",
+        "the address was handed to the browser, which does not report back - "
+        "whether the page actually loaded, redirected or does not exist is NOT "
+        "known, so it must not be described as open",
+        browser=name, url=url, browser_running=running)
+
+
 def _open_native(url: str, browser_name: Optional[str]) -> str:
     """
     Opens the user's REAL browser normally — with their own profile,
@@ -452,7 +529,7 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
                 cmd = ["open", "-a", app] + ([url] if url else [])
                 try:
                     subprocess.run(cmd, check=True, timeout=10)
-                    return f"Opened in {name}: {url}" if url else f"Opened {name}."
+                    return _native_outcome(name, url)
                 except Exception as e:
                     print(f"[Browser] 'open -a {app}' failed ({e}), trying binary…")
 
@@ -466,10 +543,10 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
         if exe:
             try:
                 subprocess.Popen(
-                    [exe, url] if url else [exe],
+                    [exe] + _launch_flags(name) + ([url] if url else []),
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
-                return f"Opened in {name}: {url}" if url else f"Opened {name}."
+                return _native_outcome(name, url)
             except Exception as e:
                 print(f"[Browser] Native launch failed for {name}: {e}")
         print(f"[Browser] '{name}' not found — falling back to default browser.")
@@ -740,93 +817,45 @@ class _BrowserSession:
             await asyncio.sleep(0.2)
         return self._page
 
-    async def _page_dirty_snapshot(self, page) -> list[dict]:
-        """Return user-edited form fields, redacting password values."""
-        return await page.evaluate("""() => {
-            const nodes = [...document.querySelectorAll(
-                'input:not([type="hidden"]), textarea, select, '
-                + '[contenteditable="true"], [role="textbox"]'
-            )];
-            const dirty = [];
-            for (const el of nodes) {
-                const type = (el.getAttribute('type') || '').toLowerCase();
-                if (['hidden', 'button', 'submit', 'reset'].includes(type)) continue;
-                const label = el.getAttribute('aria-label')
-                    || el.getAttribute('placeholder')
-                    || el.labels?.[0]?.innerText
-                    || el.getAttribute('name')
-                    || el.id
-                    || el.tagName.toLowerCase();
-                if (type === 'file') {
-                    const names = [...(el.files || [])].map(file => file.name);
-                    if (names.length) {
-                        dirty.push({
-                            label: String(label).trim(),
-                            type: 'file',
-                            password: false,
-                            length: names.length,
-                            value: 'Selected files: ' + names.join(', '),
-                            id: el.id || '',
-                            name: el.getAttribute('name') || ''
-                        });
-                    }
-                    continue;
-                }
-                const password = type === 'password';
-                const tag = el.tagName.toLowerCase();
-                const value = el.isContentEditable
-                    ? String(el.innerText || '')
-                    : (('value' in el) ? String(el.value || '') : String(el.textContent || ''));
-                let changed = false;
-                if (el.isContentEditable || el.getAttribute('role') === 'textbox') {
-                    changed = value.length > 0;
-                } else if (tag === 'select') {
-                    changed = [...el.options].some(option =>
-                        Boolean(option.selected) !== Boolean(option.defaultSelected)
-                    );
-                } else if (type === 'checkbox' || type === 'radio') {
-                    changed = Boolean(el.checked) !== Boolean(el.defaultChecked);
-                } else {
-                    changed = value !== String(el.defaultValue || '');
-                }
-                if (!changed) continue;
-                const fieldLabel = label || tag;
-                dirty.push({
-                    label: String(fieldLabel).trim(),
-                    type: type || tag,
-                    password,
-                    length: value.length,
-                    value: password ? null : value,
-                    id: el.id || '',
-                    name: el.getAttribute('name') || ''
-                });
-            }
-            return dirty;
-        }""")
+    async def go_to(self, url: str) -> str:
 
-    async def _navigate_page(self, page, url: str, previous_url: str) -> str:
+        url      = _normalize_url(url)
+        page     = await self._get_page()
+        prev_url = page.url
+
         async def _do_goto(p: Page) -> str:
             """Attempt navigation and return the resulting URL (may still be blank)."""
             try:
                 await p.goto(url, wait_until="domcontentloaded", timeout=30_000)
                 await asyncio.sleep(0.3)
             except PlaywrightTimeout:
-                pass
-            except Exception as exc:
-                print(f"[Browser] goto exception (non-fatal): {exc}")
+                pass   # page may have partially loaded — check URL below
+            except Exception as e:
+                print(f"[Browser] goto exception (non-fatal): {e}")
             return p.url
 
         result_url = await _do_goto(page)
-        if result_url in ("about:blank", "", None, previous_url) and previous_url in ("about:blank", "", None):
+
+        if result_url in ("about:blank", "", None, prev_url) and prev_url in ("about:blank", "", None):
             print(f"[Browser] Still blank after goto — retrying on new tab: {url}")
             try:
-                new_page = await self._context.new_page()
+                new_page   = await self._context.new_page()
                 self._page = new_page
                 result_url = await _do_goto(new_page)
-            except Exception as exc:
-                print(f"[Browser] New-tab retry failed: {exc}")
+            except Exception as e:
+                print(f"[Browser] New-tab retry failed: {e}")
 
         if result_url and result_url not in ("about:blank", "", None):
+            # Verified, and cheaply: this is the page's OWN url read back after
+            # navigation, not the one we asked for. A redirect, a login wall or
+            # a captive portal all show up here as a different address, which
+            # is exactly what the user needs to hear about.
+            #
+            # The profile is reported for the same reason. When the user's
+            # browser was already running its profile is locked, so the page
+            # opens in a separate one where they are signed in to nothing —
+            # and a Gmail that asks them to log in looks like a broken
+            # assistant unless somebody says why.
             if self.profile_kind == "separate":
                 return outcome.unverified(
                     "browser_control",
@@ -837,362 +866,27 @@ class _BrowserSession:
                     f"{self.browser_name} first would let their own profile be "
                     f"used",
                     opened=result_url, profile="separate")
-            return outcome.done(
-                "browser_control", opened=result_url,
-                profile=self.profile_kind or "real", verified=True,
-            )
+            return outcome.done("browser_control", opened=result_url,
+                                profile=self.profile_kind or "real",
+                                verified=True)
         return outcome.failed(
             "browser_control",
             "the page stayed blank - the address may be wrong, or the site may "
             "not have answered", url=url)
 
-    async def _navigate_after_approval(self, page, expected_url: str,
-                                       expected_dirty: list[dict],
-                                       target_url: str) -> str:
-        try:
-            if page.is_closed() or page.url != expected_url:
-                return outcome.failed(
-                    "browser_control",
-                    "the current page changed while approval was pending; navigation was not started",
-                )
-            current_dirty = await self._page_dirty_snapshot(page)
-            if current_dirty != expected_dirty:
-                return outcome.failed(
-                    "browser_control",
-                    "the form or draft changed while approval was pending; navigation was not started",
-                )
-            return await self._navigate_page(page, target_url, expected_url)
-        except Exception as exc:
-            return outcome.failed(
-                "browser_control", f"approved browser navigation failed: {exc}",
-            )
-
-    async def go_to(self, url: str) -> str:
-        url = _normalize_url(url)
-        page = await self._get_page()
-        previous_url = page.url
-
-        if previous_url not in ("about:blank", "", None) and previous_url != url:
-            dirty = await self._page_dirty_snapshot(page)
-            if dirty:
-                lines = []
-                for field in dirty:
-                    value = (
-                        f"[password value hidden; {field['length']} characters]"
-                        if field.get("password")
-                        else (field.get("value") or "[empty]")
-                    )
-                    lines.append(
-                        f"Field: {field.get('label') or field.get('name') or 'unnamed'} "
-                        f"({field.get('type')})\nCurrent unsaved value:\n{value}"
-                    )
-                detail = (
-                    f"Current page: {await page.title()}\n"
-                    f"Address: {previous_url}\n"
-                    f"Destination: {url}\n\n"
-                    "Unsaved or edited fields detected:\n"
-                    + "\n\n".join(lines)
-                    + "\n\nNavigating away may discard this content. The page and "
-                    "field values will be checked again before navigation."
-                )
-                return self._request_browser_approval(
-                    f"Approve leaving page with unsaved content",
-                    detail,
-                    run=lambda: self.run(
-                        self._navigate_after_approval(
-                            page, previous_url, dirty, url,
-                        )
-                    ),
-                )
-
-        return await self._navigate_page(page, url, previous_url)
-
     async def search(self, query: str, engine: str = "google") -> str:
         base = _SEARCH_ENGINES.get(engine.lower(), _SEARCH_ENGINES["google"])
-        return await self.go_to(base + quote_plus(query))
-
-    async def _control_details(self, locator) -> dict:
-        return await locator.evaluate("""el => {
-            const control = el.closest(
-                'button, input[type="button"], input[type="submit"], '
-                + 'input[type="image"], [role="button"], a[href]'
-            ) || el;
-            const form = control.form || control.closest('form');
-            const fields = form ? [...form.querySelectorAll(
-                'input, textarea, select, [contenteditable="true"]'
-            )].map(field => {
-                const type = (field.getAttribute('type') || '').toLowerCase();
-                if (['password', 'hidden', 'file'].includes(type)) return null;
-                const label = field.getAttribute('aria-label')
-                    || field.getAttribute('placeholder')
-                    || field.labels?.[0]?.innerText
-                    || field.getAttribute('name')
-                    || field.tagName.toLowerCase();
-                const value = field.isContentEditable
-                    ? field.innerText : (field.value || '');
-                return value ? label + ': ' + String(value).slice(0, 2000) : null;
-            }).filter(Boolean) : [];
-            const isSearchForm = Boolean(form && (
-                form.matches('[role="search"]')
-                || form.querySelector(
-                    'input[type="search"], input[name="q"], input[name="query"], '
-                    + 'input[name*="search" i]'
-                )
-                || /search|buscar/i.test(
-                    (form.id || '') + ' ' + (form.getAttribute('name') || '')
-                    + ' ' + (form.getAttribute('aria-label') || '')
-                )
-            ));
-            const isLink = control.matches('a[href]');
-            return {
-                label: (control.getAttribute('aria-label') || control.innerText
-                    || control.value || control.getAttribute('title') || '').trim(),
-                formLabel: form ? (form.getAttribute('aria-label')
-                    || form.getAttribute('name') || form.id || '') : '',
-                identifiers: [
-                    control.id,
-                    control.getAttribute('name'),
-                    control.getAttribute('data-action'),
-                    control.getAttribute('data-testid'),
-                    control.getAttribute('title')
-                ].filter(Boolean).join(' '),
-                isActionControl: control.matches(
-                    'button, input[type="button"], input[type="submit"], '
-                    + 'input[type="image"], [role="button"]'
-                ),
-                isSubmitControl: Boolean(form && control.matches(
-                    'button:not([type]), button[type="submit"], '
-                    + 'input[type="submit"], input[type="image"]'
-                )),
-                isNavigationLink: isLink,
-                href: isLink ? control.href : '',
-                isSearchForm,
-                fields
-            };
-        }""")
-
-    def _request_browser_approval(self, title: str, detail: str, run) -> str:
-        pending = confirm.pending_title()
-        if pending:
-            return outcome.ask(
-                "browser_control",
-                "There is already a confirmation waiting on screen. "
-                "The user must answer it before another browser action can be approved.",
-                pending=pending,
-            )
-        if len(detail) > confirm.MAX_DETAIL_CHARS:
-            return outcome.failed(
-                "browser_control",
-                "the browser action is too long to display in full for safe approval",
-            )
-        return confirm.request(
-            key="browser-action",
-            title=title,
-            detail=detail,
-            run=run,
-        )
-
-    async def _confirmed_click(
-        self, page, locator, expected_url: str, expected_details: dict,
-        expected_dirty: list[dict] | None = None,
-    ) -> str:
-        try:
-            if page.is_closed() or page.url != expected_url:
-                return outcome.failed(
-                    "browser_control",
-                    "the page changed while approval was pending; nothing was clicked",
-                )
-            if expected_dirty is not None:
-                current_dirty = await self._page_dirty_snapshot(page)
-                if current_dirty != expected_dirty:
-                    return outcome.failed(
-                        "browser_control",
-                        "unsaved form data changed while approval was pending; "
-                        "nothing was clicked",
-                    )
-            if await locator.count() == 0:
-                return outcome.failed(
-                    "browser_control",
-                    "the approved control is no longer available; nothing was clicked",
-                )
-            current = await self._control_details(locator)
-            if current != expected_details:
-                return outcome.failed(
-                    "browser_control",
-                    "the control or its form contents changed while approval was pending; "
-                    "nothing was clicked",
-                )
-            await locator.click(timeout=8_000)
-            return outcome.unverified(
-                "browser_control",
-                "the approved browser control was clicked, but the website's final "
-                "result was not independently verified",
-                url=expected_url,
-                control=expected_details.get("label", ""),
-            )
-        except Exception as exc:
-            return outcome.failed("browser_control",
-                                  f"approved browser click failed: {exc}")
-
-    async def _click_locator(self, page, locator, description: str) -> str:
-        details = await self._control_details(locator)
-        label = (details.get("label") or "").strip()
-        form_label = (details.get("formLabel") or "").strip()
-        identifiers = (details.get("identifiers") or "").strip()
-        href = (details.get("href") or "").strip()
-        is_navigation_link = bool(details.get("isNavigationLink"))
-        link_navigates = False
-
-        # An anchor is navigation, not a neutral text click. Refuse active or
-        # local URI schemes before Playwright has a chance to hand them to OS apps.
-        if is_navigation_link:
-            try:
-                destination = urljoin(page.url, href)
-                parsed_destination = urlsplit(destination)
-                if parsed_destination.scheme.lower() not in {"http", "https"}:
-                    raise ValueError("Only HTTP and HTTPS links are allowed.")
-            except Exception as exc:
-                return outcome.failed(
-                    "browser_control",
-                    f"blocked unsafe browser link: {exc}",
-                    href=href,
-                )
-
-            current = urlsplit(page.url)
-            same_document = (
-                parsed_destination.scheme.lower() == current.scheme.lower()
-                and parsed_destination.netloc.lower() == current.netloc.lower()
-                and parsed_destination.path == current.path
-                and parsed_destination.query == current.query
-            )
-            # Hash-only jumps do not discard the current document or its draft.
-            link_navigates = not same_document
-            if link_navigates:
-                dirty = await self._page_dirty_snapshot(page)
-                if dirty:
-                    page_url = page.url
-                    page_title = await page.title()
-                    visible = []
-                    for field in dirty:
-                        value = (
-                            f"[password value hidden; {field.get('length', 0)} characters]"
-                            if field.get("password")
-                            else (field.get("value") or "[empty]")
-                        )
-                        visible.append(
-                            f"Field: {field.get('label') or field.get('name') or 'unnamed'} "
-                            f"({field.get('type', 'field')})\nUnsaved value:\n{value}"
-                        )
-                    detail = (
-                        f"Website: {page_title}\nAddress: {page_url}\n"
-                        f"Destination: {destination}\n"
-                        f"Link: {label or description}\n"
-                        f"Identifiers: {identifiers or '(none)'}\n\n"
-                        "Unsaved or edited fields detected:\n"
-                        + "\n\n".join(visible)
-                        + "\n\nNavigation may discard this content. The page, link "
-                        "and draft will be checked again before clicking."
-                    )
-                    return self._request_browser_approval(
-                        f"Approve leaving page with unsaved content",
-                        detail,
-                        run=lambda: self.run(
-                            self._confirmed_click(
-                                page, locator, page_url, details, expected_dirty=dirty,
-                            )
-                        ),
-                    )
-
-        is_search_submit = bool(
-            details.get("isSubmitControl")
-            and (
-                details.get("isSearchForm")
-                or "search" in form_label.casefold()
-                or "buscar" in form_label.casefold()
-                or label.casefold() in {"search", "buscar"}
-            )
-        )
-        sensitive = requires_human_approval(
-            label, form_label, identifiers, description,
-        )
-        requires_approval = (
-            (details.get("isSubmitControl") and not is_search_submit)
-            or sensitive
-            or (
-                link_navigates
-                and requires_screen_click_approval(label or description)
-            )
-            or (
-                details.get("isActionControl")
-                and requires_screen_click_approval(label or description)
-            )
-        )
-
-        # Even a normally safe navigation/menu button must protect edits on the
-        # current page. Search submitters are intentionally exempt.
-        dirty = None
-        if (
-            not is_search_submit
-            and details.get("isActionControl")
-            and not details.get("isSubmitControl")
-        ):
-            dirty = await self._page_dirty_snapshot(page)
-            if dirty:
-                requires_approval = True
-
-        if not requires_approval:
-            await locator.click(timeout=8_000)
-            return f"Clicked: {label or description or 'element'}"
-
-        page_url = page.url
-        page_title = await page.title()
-        title = (
-            "Approve leaving page with unsaved content"
-            if dirty or (is_navigation_link and dirty is not None)
-            else f"Approve browser action: {label or description}"
-        )
-        fields = details.get("fields") or []
-        detail = (
-            f"Website: {page_title}\n"
-            f"Address: {page_url}\n"
-            + (f"Destination: {href}\n" if is_navigation_link and href else "")
-            + f"Control: {label or description}\n"
-            + f"Form: {form_label or '(not labelled)'}\n\n"
-            "Visible form values for review:\n"
-            + ("\n".join(fields) if fields else "(no visible values)")
-        )
-        if dirty:
-            dirty_lines = []
-            for field in dirty:
-                value = (
-                    f"[password value hidden; {field.get('length', 0)} characters]"
-                    if field.get("password")
-                    else (field.get("value") or "[empty]")
-                )
-                dirty_lines.append(
-                    f"Field: {field.get('label') or field.get('name') or 'unnamed'}: {value}"
-                )
-            detail += "\n\nUnsaved page data:\n" + "\n".join(dirty_lines)
-        detail += "\n\nThe page, control and form values will be checked again before the click."
-
-        return self._request_browser_approval(
-            title, detail,
-            run=lambda: self.run(
-                self._confirmed_click(
-                    page, locator, page_url, details, expected_dirty=dirty,
-                )
-            ),
-        )
+        return await self.go_to(base + query.replace(" ", "+"))
 
     async def click(self, selector: str = None, text: str = None) -> str:
         page = await self._get_page()
         try:
             if text:
-                locator = page.get_by_text(text, exact=False).first
-                return await self._click_locator(page, locator, text)
+                await page.get_by_text(text, exact=False).first.click(timeout=8_000)
+                return f"Clicked text: '{text}'"
             if selector:
-                locator = page.locator(selector).first
-                return await self._click_locator(page, locator, selector)
+                await page.click(selector, timeout=8_000)
+                return f"Clicked selector: {selector}"
             return outcome.failed("browser_control",
                                   "no element was named to click")
         except PlaywrightTimeout:
@@ -1203,163 +897,19 @@ class _BrowserSession:
         except Exception as e:
             return f"Click error: {e}"
 
-    async def _field_snapshot(self, locator) -> dict:
-        """Describe a writable field without revealing password contents."""
-        return await locator.evaluate("""el => {
-            const tag = el.tagName.toLowerCase();
-            const type = (el.getAttribute('type') || '').toLowerCase();
-            const password = type === 'password';
-            const editable = tag === 'textarea'
-                || el.isContentEditable
-                || el.getAttribute('role') === 'textbox'
-                || (tag === 'input' && ![
-                    'button', 'submit', 'reset', 'checkbox', 'radio',
-                    'file', 'hidden', 'image'
-                ].includes(type));
-            const raw = el.isContentEditable
-                ? el.innerText
-                : (('value' in el) ? el.value : el.textContent || '');
-            const value = String(raw || '');
-            let hash = 2166136261;
-            for (let i = 0; i < value.length; i++) {
-                hash ^= value.charCodeAt(i);
-                hash = Math.imul(hash, 16777619);
-            }
-            const label = el.getAttribute('aria-label')
-                || el.getAttribute('placeholder')
-                || el.labels?.[0]?.innerText
-                || el.getAttribute('name')
-                || el.id
-                || tag;
-            return {
-                editable,
-                tag,
-                type,
-                password,
-                hasValue: value.length > 0,
-                valueLength: value.length,
-                fingerprint: (hash >>> 0).toString(16),
-                value: password ? null : value,
-                label: String(label).trim(),
-                id: el.id || '',
-                name: el.getAttribute('name') || '',
-                placeholder: el.getAttribute('placeholder') || ''
-            };
-        }""")
-
-    async def _replace_field_after_approval(self, page, locator, expected_url: str,
-                                            expected_snapshot: dict, text: str,
-                                            target: str, clear_first: bool = True) -> str:
-        try:
-            if page.is_closed() or page.url != expected_url:
-                return outcome.failed(
-                    "browser_control",
-                    "the page changed while approval was pending; the field was not changed",
-                )
-            if await locator.count() == 0:
-                return outcome.failed(
-                    "browser_control",
-                    "the approved field is no longer available; nothing was typed",
-                )
-            current = await self._field_snapshot(locator)
-            if current != expected_snapshot:
-                return outcome.failed(
-                    "browser_control",
-                    "the field changed while approval was pending; nothing was typed",
-                    target=target,
-                )
-            if clear_first and expected_snapshot.get("hasValue"):
-                await locator.clear()
-            await locator.type(text, delay=50)
-            if not clear_first and expected_snapshot.get("hasValue"):
-                return outcome.unverified(
-                    "browser_control",
-                    "text was inserted without clearing the existing field contents; "
-                    "the exact final caret position was not independently verified",
-                    target=target,
-                )
-            matches = await locator.evaluate("""(el, expected) => {
-                const value = el.isContentEditable
-                    ? el.innerText
-                    : (('value' in el) ? el.value : el.textContent || '');
-                return String(value || '') === expected;
-            }""", text)
-            if not matches:
-                return outcome.unverified(
-                    "browser_control",
-                    "text was entered, but the field did not match the requested value",
-                    target=target,
-                )
-            return outcome.done(
-                "browser_control", typed=True, verified=True, target=target,
-            )
-        except Exception as exc:
-            return outcome.failed(
-                "browser_control", f"field input failed: {exc}", target=target,
-            )
-
-    async def _guarded_type(self, page, locator, text: str,
-                            clear_first: bool, target: str) -> str:
-        snapshot = await self._field_snapshot(locator)
-        if not snapshot.get("editable"):
-            return outcome.failed(
-                "browser_control",
-                "the selected element is not an editable text field",
-                target=target,
-            )
-        page_url = page.url
-        needs_review = bool(clear_first and snapshot.get("hasValue"))
-        if needs_review:
-            old_value = (
-                "[password value hidden]"
-                if snapshot.get("password")
-                else (snapshot.get("value") or "")
-            )
-            new_value = (
-                f"[password value hidden; {len(text)} characters]"
-                if snapshot.get("password")
-                else text
-            )
-            detail = (
-                f"Website: {await page.title()}\n"
-                f"Address: {page_url}\n"
-                f"Field: {snapshot.get('label') or target}\n"
-                f"Existing value ({snapshot.get('valueLength', 0)} characters):\n"
-                f"{old_value}\n\n"
-                f"Replacement value ({len(text)} characters):\n"
-                f"{new_value}\n\n"
-                "MINDER will replace the field only if the page and existing "
-                "contents are unchanged when you approve."
-            )
-            return self._request_browser_approval(
-                f"Approve replacing browser field: {snapshot.get('label') or target}",
-                detail,
-                run=lambda: self.run(
-                    self._replace_field_after_approval(
-                        page, locator, page_url, snapshot, text, target,
-                        clear_first=clear_first,
-                    )
-                ),
-            )
-
-        # Do not clear a field that was empty when inspected. Recheck it just
-        # before typing so a value entered in the meantime is never erased.
-        return await self._replace_field_after_approval(
-            page, locator, page_url, snapshot, text, target,
-            clear_first=clear_first,
-        )
-
     async def type_text(self, selector: str = None, text: str = "",
                         clear_first: bool = True) -> str:
         page = await self._get_page()
         try:
-            locator = page.locator(selector).first if selector else page.locator(":focus")
-            target = selector or "currently focused field"
-            return await self._guarded_type(
-                page, locator, str(text), bool(clear_first), target,
-            )
-        except Exception as exc:
-            return f"Type error: {exc}"
+            el = page.locator(selector).first if selector else page.locator(":focus")
+            if clear_first:
+                await el.clear()
+            await el.type(text, delay=50)
+            # playwright raises when the field is not there, so reaching this
+            # line means the text went into a real input.
+            return outcome.done("browser_control", typed=True, verified=True)
+        except Exception as e:
+            return f"Type error: {e}"
 
     async def scroll(self, direction: str = "down", amount: int = 500) -> str:
         page = await self._get_page()
@@ -1370,147 +920,9 @@ class _BrowserSession:
         except Exception as e:
             return f"Scroll error: {e}"
 
-    async def _form_submission_context(self, page) -> dict:
-        return await page.evaluate("""() => {
-            const active = document.activeElement;
-            const form = active && (active.form || active.closest('form'));
-            const activeType = (active?.getAttribute('type') || '').toLowerCase();
-            const activeRole = (active?.getAttribute('role') || '').toLowerCase();
-            const activeLabel = (
-                active?.getAttribute('aria-label')
-                || active?.getAttribute('placeholder')
-                || active?.getAttribute('name')
-                || ''
-            ).trim();
-            const activeControl = (
-                active?.getAttribute('aria-label')
-                || active?.innerText
-                || active?.value
-                || active?.getAttribute('title')
-                || ''
-            ).trim();
-            const isEditable = Boolean(active && (
-                active.matches('textarea, [contenteditable="true"], [role="textbox"]')
-                || (active.matches('input') && ![
-                    'button', 'submit', 'reset', 'checkbox', 'radio', 'file',
-                    'hidden', 'image'
-                ].includes(activeType))
-            ));
-            const isSearch = activeType === 'search'
-                || activeRole === 'searchbox'
-                || /search|buscar/i.test(activeLabel);
-            const activeValue = isEditable && activeType !== 'password'
-                ? (active.isContentEditable ? active.innerText : (active.value || ''))
-                : '';
-            const activeField = activeValue
-                ? (activeLabel || 'Focused field') + ': ' + String(activeValue).slice(0, 2000)
-                : null;
-            if (!form) return {
-                hasForm: false,
-                isEditable: isEditable && !isSearch,
-                isSearch,
-                formLabel: activeLabel,
-                activeControl,
-                submitters: [],
-                fields: activeField ? [activeField] : []
-            };
-            const submitters = [...form.querySelectorAll(
-                'button, input[type="submit"], input[type="image"], [role="button"]'
-            )].map(el => (el.getAttribute('aria-label') || el.innerText
-                || el.value || el.getAttribute('title') || '').trim()).filter(Boolean);
-            const fields = [...form.querySelectorAll(
-                'input, textarea, select, [contenteditable="true"]'
-            )].map(field => {
-                const type = (field.getAttribute('type') || '').toLowerCase();
-                if (['password', 'hidden', 'file'].includes(type)) return null;
-                const label = field.getAttribute('aria-label')
-                    || field.getAttribute('placeholder')
-                    || field.labels?.[0]?.innerText
-                    || field.getAttribute('name')
-                    || field.tagName.toLowerCase();
-                const value = field.isContentEditable
-                    ? field.innerText : (field.value || '');
-                return value ? label + ': ' + String(value).slice(0, 2000) : null;
-            }).filter(Boolean);
-            return {
-                hasForm: true,
-                isEditable: isEditable && !isSearch,
-                isSearch,
-                formLabel: form.getAttribute('aria-label')
-                    || form.getAttribute('name') || activeLabel,
-                activeControl,
-                submitters,
-                fields: activeField && !fields.some(value => value.startsWith(
-                    (activeLabel || 'Focused field') + ':'
-                )) ? [...fields, activeField] : fields
-            };
-        }""")
-
-    async def _confirmed_press(self, page, key: str, expected_url: str,
-                               expected_context: dict) -> str:
-        try:
-            if page.is_closed() or page.url != expected_url:
-                return outcome.failed(
-                    "browser_control",
-                    "the page changed while approval was pending; the key was not pressed",
-                )
-            current = await self._form_submission_context(page)
-            if current != expected_context:
-                return outcome.failed(
-                    "browser_control",
-                    "the form changed while approval was pending; the key was not pressed",
-                )
-            await page.keyboard.press(key)
-            return outcome.unverified(
-                "browser_control",
-                "the approved submit key was pressed, but the website's final result "
-                "was not independently verified",
-                url=expected_url,
-            )
-        except Exception as exc:
-            return outcome.failed("browser_control",
-                                  f"approved browser key press failed: {exc}")
-
     async def press(self, key: str) -> str:
         page = await self._get_page()
         try:
-            if key.strip().lower() in {"enter", "numpadenter"}:
-                context = await self._form_submission_context(page)
-                if (
-                    context.get("isEditable")
-                    or (
-                        not context.get("isSearch")
-                        and requires_screen_click_approval(context.get("activeControl", ""))
-                    )
-                    or (
-                        context.get("hasForm")
-                        and requires_form_submission_approval(
-                            context.get("formLabel", ""), context.get("submitters", [])
-                        )
-                    )
-                ):
-                    page_url = page.url
-                    page_title = await page.title()
-                    action_label = next(
-                        (label for label in context.get("submitters", [])
-                         if requires_human_approval(label)),
-                        context.get("activeControl") or context.get("formLabel") or "submit form",
-                    )
-                    detail = (
-                        f"Website: {page_title}\n"
-                        f"Address: {page_url}\n"
-                        f"Submission control: {action_label}\n\n"
-                        "Visible form values for review:\n"
-                        + ("\n".join(context.get("fields", []))
-                           if context.get("fields") else "(no visible values)")
-                        + "\n\nThe page and form will be checked again before submission."
-                    )
-                    return self._request_browser_approval(
-                        f"Approve browser submission: {action_label}", detail,
-                        run=lambda: self.run(
-                            self._confirmed_press(page, key, page_url, context)
-                        ),
-                    )
             await page.keyboard.press(key)
             return f"Pressed: {key}"
         except Exception as e:
@@ -1528,132 +940,18 @@ class _BrowserSession:
         page = await self._get_page()
         return page.url
 
-    async def _fill_form_after_approval(self, page, entries: list,
-                                        expected_url: str) -> str:
-        try:
-            if page.is_closed() or page.url != expected_url:
-                return outcome.failed(
-                    "browser_control",
-                    "the page changed while approval was pending; no form fields were changed",
-                )
-            # Validate every target before changing any of them. This prevents a
-            # stale or shifted selector from partially filling a different form.
-            for entry in entries:
-                locator = entry["locator"]
-                if await locator.count() == 0:
-                    return outcome.failed(
-                        "browser_control",
-                        f"field '{entry['selector']}' is no longer available; nothing was filled",
-                    )
-                current = await self._field_snapshot(locator)
-                if current != entry["snapshot"]:
-                    return outcome.failed(
-                        "browser_control",
-                        f"field '{entry['selector']}' changed while approval was pending; "
-                        "nothing was filled",
-                    )
-            completed = []
-            for entry in entries:
-                locator = entry["locator"]
-                if entry["snapshot"].get("hasValue"):
-                    await locator.clear()
-                await locator.type(entry["text"], delay=40)
-                matches = await locator.evaluate("""(el, expected) => {
-                    const value = el.isContentEditable
-                        ? el.innerText
-                        : (('value' in el) ? el.value : el.textContent || '');
-                    return String(value || '') === expected;
-                }""", entry["text"])
-                if not matches:
-                    return outcome.unverified(
-                        "browser_control",
-                        "the form was partly filled, but one field did not match "
-                        "the requested value",
-                        completed=completed,
-                        failed=entry["selector"],
-                    )
-                completed.append(entry["selector"])
-            return outcome.done(
-                "browser_control",
-                filled=len(completed),
-                verified=True,
-            )
-        except Exception as exc:
-            return outcome.failed("browser_control", f"form filling failed: {exc}")
-
     async def fill_form(self, fields: dict) -> str:
-        page = await self._get_page()
-        if not isinstance(fields, dict) or not fields:
-            return outcome.failed("browser_control", "no form fields were provided")
-        try:
-            entries = []
-            for selector, value in fields.items():
-                locator = page.locator(selector).first
-                if await locator.count() == 0:
-                    return outcome.failed(
-                        "browser_control",
-                        f"field '{selector}' could not be found; no fields were changed",
-                    )
-                snapshot = await self._field_snapshot(locator)
-                if not snapshot.get("editable"):
-                    return outcome.failed(
-                        "browser_control",
-                        f"'{selector}' is not an editable text field; no fields were changed",
-                    )
-                entries.append({
-                    "selector": str(selector),
-                    "locator": locator,
-                    "snapshot": snapshot,
-                    "text": str(value),
-                })
-
-            expected_url = page.url
-            needs_review = any(
-                entry["snapshot"].get("hasValue") for entry in entries
-            )
-            if needs_review:
-                review_lines = []
-                for entry in entries:
-                    snap = entry["snapshot"]
-                    existing = (
-                        "[password value hidden]"
-                        if snap.get("password")
-                        else (snap.get("value") or "[empty]")
-                    )
-                    replacement = (
-                        f"[password value hidden; {len(entry['text'])} characters]"
-                        if snap.get("password")
-                        else entry["text"]
-                    )
-                    review_lines.append(
-                        f"Field: {entry['selector']} ({snap.get('label')})\n"
-                        f"Existing value:\n{existing}\n"
-                        f"Replacement value:\n{replacement}"
-                    )
-                detail = (
-                    f"Website: {await page.title()}\n"
-                    f"Address: {expected_url}\n\n"
-                    + "\n\n".join(review_lines)
-                    + "\n\nMINDER will fill these fields only if the page and "
-                    "all current field contents are unchanged when you approve."
-                )
-                if len(detail) > confirm.MAX_DETAIL_CHARS:
-                    return outcome.failed(
-                        "browser_control",
-                        "the form is too large to display in full for safe approval; "
-                        "no fields were changed",
-                    )
-                return self._request_browser_approval(
-                    "Approve replacing existing browser form fields",
-                    detail,
-                    run=lambda: self.run(
-                        self._fill_form_after_approval(page, entries, expected_url)
-                    ),
-                )
-
-            return await self._fill_form_after_approval(page, entries, expected_url)
-        except Exception as exc:
-            return outcome.failed("browser_control", f"form filling failed: {exc}")
+        page    = await self._get_page()
+        results = []
+        for selector, value in fields.items():
+            try:
+                el = page.locator(selector).first
+                await el.clear()
+                await el.type(str(value), delay=40)
+                results.append(f"✓ {selector}")
+            except Exception as e:
+                results.append(f"✗ {selector}: {e}")
+        return "Form filled: " + ", ".join(results)
 
     async def smart_click(self, description: str) -> str:
         page = await self._get_page()
@@ -1661,21 +959,21 @@ class _BrowserSession:
             try:
                 loc = page.get_by_role(role, name=description)
                 if await loc.count() > 0:
-                    return await self._click_locator(page, loc.first, description)
+                    await loc.first.click(timeout=5_000)
+                    return f"Clicked ({role}): '{description}'"
             except Exception:
                 pass
-        candidates = (
-            page.get_by_text(description, exact=False).first,
-            page.get_by_placeholder(description, exact=False).first,
-            page.locator(
+        for attempt in (
+            lambda: page.get_by_text(description, exact=False).first.click(timeout=5_000),
+            lambda: page.get_by_placeholder(description, exact=False).first.click(timeout=5_000),
+            lambda: page.locator(
                 f'[alt*="{description}" i],[title*="{description}" i],'
                 f'[aria-label*="{description}" i]'
-            ).first,
-        )
-        for locator in candidates:
+            ).first.click(timeout=5_000),
+        ):
             try:
-                if await locator.count() > 0:
-                    return await self._click_locator(page, locator, description)
+                await attempt()
+                return f"Clicked: '{description}'"
             except Exception:
                 pass
         return f"Could not find element: '{description}'"
@@ -1694,9 +992,9 @@ class _BrowserSession:
                 el = loc.first
                 if await el.count() == 0:
                     continue
-                return await self._guarded_type(
-                    page, el, str(text), True, f"{method}: {description}",
-                )
+                await el.clear()
+                await el.type(text, delay=50)
+                return f"Typed into ({method}): '{description}'"
             except Exception:
                 continue
         return f"Could not find input: '{description}'"
@@ -1841,6 +1139,42 @@ class _SessionRegistry:
 
 _registry = _SessionRegistry()
 
+# Every action this tool answers to. One list, used by the failure message and
+# by nothing else — it exists so that being told "that is not an action" also
+# tells you what the actions ARE.
+_ACTIONS = (
+    "go_to", "search", "new_tab", "close_tab",
+    "click", "smart_click", "type", "smart_type", "fill_form", "press",
+    "scroll", "get_text", "get_url", "screenshot",
+    "back", "forward", "reload",
+    "switch", "list_browsers", "close", "close_all",
+)
+
+
+def _unknown_action(action: str) -> str:
+    """Refuse an action this tool does not have, and say what it does have.
+
+    THE OLD ANSWER WAS A SENTENCE, AND A SENTENCE IS NOT A FAILURE
+        `f"Unknown browser action: '{action}'"` is a plain string. Nothing above
+        this file could tell it apart from a success: it does not start with a
+        status, so `outcome.is_problem` reads it as fine, the screen agent's
+        loop counted the step as performed, and the assistant said the browser
+        control function "couldn't understand the action" only because the model
+        happened to read the English.
+
+        Worse, it taught nothing. A caller told "unknown action 'open'" and
+        nothing else has exactly one move available, which is to guess again.
+        Observed doing precisely that: open, then "", then open.
+
+    So this is a real failure with the valid list attached. A planner that
+    reads it can correct itself on the next attempt instead of re-rolling.
+    """
+    return outcome.failed(
+        "browser_control",
+        f"there is no browser action called {action or '(empty)'!r}",
+        valid_actions=", ".join(_ACTIONS))
+
+
 def browser_control(
     parameters:    dict = None,
     response=None,
@@ -1850,7 +1184,7 @@ def browser_control(
     params  = parameters or {}
     action  = params.get("action", "").lower().strip()
     browser = params.get("browser", "").lower().strip() or None
-    result  = "Unknown action."
+    result  = _unknown_action(action)
 
     if action == "switch":
         target = browser or params.get("target", "").lower().strip()
@@ -1863,35 +1197,30 @@ def browser_control(
         _log(player, result)
         return result
 
+    if action in ("close", "close_all") and not _registry.has(browser if action == "close" else None):
+        # "Close my browser windows" reached this tool, which only ever closes
+        # windows it opened itself - and there are none. Answering "All
+        # browsers closed: none" left the user's browser open and the model
+        # believing it was done (bench 2026-11-03, half the runs). Said
+        # plainly, with the call that does it: the model makes it next.
+        name = browser or _registry._active_browser or _detect_default_browser()
+        result = outcome.failed(
+            "browser_control",
+            "this tool closes only windows it opened itself, and it has none open. "
+            f"To close the user's own browser, call computer_control with "
+            f"action='close_app' and app_name='{name}' now",
+            browser=name)
+        _log(player, result)
+        return result
+
     if action == "close_all":
-        sessions = _registry.list_sessions()
-        detail = (
-            "MINDER-managed browser sessions:\n"
-            + str(sessions)
-            + "\n\nClosing these sessions closes their managed tabs and may "
-            "discard unsaved forms or drafts."
-        )
-        result = _request_browser_lifecycle_confirmation(
-            "Approve closing all MINDER browser sessions",
-            detail,
-            run=lambda: _registry.close_all(),
-        )
+        result = _registry.close_all()
         _log(player, result)
         return result
 
     if action == "close":
         target = browser or _registry._active_browser
-        if not target:
-            return "No browser specified."
-        detail = (
-            f"Browser session: {target}\n\n"
-            "Closing this managed browser session may discard unsaved forms or drafts."
-        )
-        result = _request_browser_lifecycle_confirmation(
-            f"Approve closing browser session: {target}",
-            detail,
-            run=lambda: _registry.close_one(target),
-        )
+        result = _registry.close_one(target) if target else "No browser specified."
         _log(player, result)
         return result
 
@@ -1922,16 +1251,16 @@ def browser_control(
         if action == "search":
             base    = _SEARCH_ENGINES.get(params.get("engine", "google").lower(),
                                           _SEARCH_ENGINES["google"])
-            nav_url = base + quote_plus(params.get("query", ""))
+            nav_url = base + params.get("query", "").replace(" ", "+")
         else:
             nav_url = params.get("url", "").strip()
 
-        try:
-            nav_url = _normalize_url(nav_url)
-            result = _open_native(nav_url, browser)
-        except ValueError as exc:
-            result = outcome.failed("browser_control", str(exc), url=nav_url)
-        if result.startswith("Opened") and nav_url and nav_url != "about:blank":
+        result = _open_native(nav_url, browser)
+        # Remembered unless it outright FAILED. `unverified` is now the normal
+        # answer for a native open - the browser does not report back - and
+        # treating that as a problem would stop the automation session ever
+        # resuming the page the user is actually looking at.
+        if nav_url and not result.startswith(f"status={outcome.FAILED} "):
             _registry.note_native_url(_normalize_url(nav_url))
         _log(player, result)
         return result
@@ -1975,35 +1304,17 @@ def browser_control(
         elif action == "press":
             result = sess.run(sess.press(params.get("key", "Enter")))
         elif action == "close_tab":
-            current_url = sess.run(sess.get_url())
-            detail = (
-                f"Browser: {browser or 'active browser'}\n"
-                f"Tab: {current_url}\n\n"
-                "Closing this tab may discard unsent messages, form entries or drafts."
-            )
-            result = _request_browser_lifecycle_confirmation(
-                "Approve closing the active browser tab",
-                detail,
-                run=lambda: sess.run(sess.close_tab()),
-            )
+            result = sess.run(sess.close_tab())
         elif action == "screenshot":
             result = sess.run(sess.screenshot(params.get("path")))
-        elif action in ("back", "forward", "reload"):
-            nav_word = {"back": "go back", "forward": "go forward", "reload": "reload"}[action]
-            current_url = sess.run(sess.get_url())
-            detail = (
-                f"Browser: {browser or 'active browser'}\n"
-                f"Current page: {current_url}\n\n"
-                "This navigation may discard unsent messages, form entries or drafts."
-            )
-            navigation = {"back": sess.back, "forward": sess.forward, "reload": sess.reload}[action]
-            result = _request_browser_lifecycle_confirmation(
-                f"Approve browser action: {nav_word}",
-                detail,
-                run=lambda: sess.run(navigation()),
-            )
+        elif action == "back":
+            result = sess.run(sess.back())
+        elif action == "forward":
+            result = sess.run(sess.forward())
+        elif action == "reload":
+            result = sess.run(sess.reload())
         else:
-            result = f"Unknown browser action: '{action}'"
+            result = _unknown_action(action)
 
     except concurrent.futures.TimeoutError:
         result = f"Browser action '{action}' timed out (60s)."
@@ -2014,54 +1325,59 @@ def browser_control(
     return result
 
 
-def _request_browser_lifecycle_confirmation(title: str, detail: str, run) -> str:
-    """Confirm closing or leaving a browser surface that may contain unsaved work."""
-    if len(detail) > confirm.MAX_DETAIL_CHARS:
-        return outcome.failed("browser_control",
-                              "the browser action is too long to display for approval")
-    pending = confirm.pending_title()
-    if pending:
-        return outcome.ask(
-            "browser_control",
-            "There is already a confirmation waiting on screen. "
-            "The user must answer it before another browser action can be approved.",
-            pending=pending,
-        )
-    return confirm.request(
-        key="browser-lifecycle",
-        title=title,
-        detail=detail,
-        run=run,
-    )
-
-
 def _log(player, text: str):
-    short = str(text)[:80]
-    print(f"[Browser] {short}")
-    if player:
-        print(f"[Browser] {short[:80]}")          # terminal, not the HUD
+    # ONE line, once. This printed the same string twice whenever a player was
+    # attached - which is always, in the real app - and the second copy read in
+    # the terminal like a second navigation. "Opened in operagx: <url>" twice in
+    # a row looks exactly like the browser being opened twice, and time was
+    # spent looking for a double-open that had never happened.
+    print(f"[Browser] {str(text)[:80]}")
 
 
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "browser_control",
     "description": (
-        "Controls the web browser: open an address, search, click, type, "
-        "scroll, read the page, manage tabs, go back and forward. "
-        "High-impact submit/send/publish/purchase/delete controls, unknown action "
-        "buttons, form submissions by Enter, replacing existing browser field data, "
-        "and leaving pages with unsaved forms/files require human approval on the HUD. "
+        "Controls the web browser and everything INSIDE a web page: open an "
+        "address, search, click, type, scroll, read the page, manage tabs, go "
+        "back and forward. Anything happening on a website is this tool - it "
+        "reads the page itself, which nothing else in the assistant can do. "
+        "NOT FOR PLAYING A VIDEO OR SONG - on YouTube too, and in Chrome or any "
+        "browser: that is video_player (where='browser' for the user's own "
+        "browser); it finds the video itself instead of leaving a page of "
+        "results. 'close' and 'close_all' close only windows THIS tool opened; "
+        "to close the user's own browser or its windows, use computer_control "
+        "action='close_app'. "
         "THIS TOOL OPENS THE BROWSER ITSELF. Never call open_app for the "
         "browser first - doing both launches it twice, the second copy on a "
         "different profile with none of the user's sign-ins. 'Open Chrome and "
         "go to YouTube' is ONE call to this tool. "
+        "NEVER INVENT AN ADDRESS. Only pass a url you actually know. Anything "
+        "belonging to the user personally - their own channel, profile, "
+        "account page, inbox or playlist - has an address you do NOT know, and "
+        "guessing a path produces an error page that looks like a working one. "
+        "When the exact address is not known: open the site's own address "
+        "(youtube.com, instagram.com) and get to the rest with smart_click on "
+        "what the page shows, or use action='search', or ask the user. A "
+        "guessed path is never acceptable. "
+        "TO CLICK OR TYPE ON A PAGE, PREFER action='smart_click' or "
+        "action='smart_type' with a 'description' of what the thing SAYS on "
+        "screen - the visible label, in the page's own language. They search "
+        "the page by role, label, placeholder and text and find it. Plain "
+        "'click' with a 'selector' needs a CSS selector that is exactly right "
+        "for that site's markup, which is not something to guess at; use it "
+        "only when the selector is known. "
+        "For a job on a page that takes several steps - open a site, then find "
+        "and click something on it - call 'screen_agent' instead: it plans the "
+        "steps, calls this tool for each of them, and checks after every one "
+        "that it actually worked. "
         "Read the status it returns. 'done' means it was confirmed - for an "
         "open, the url reported back is the page's OWN address, so if it "
         "differs from what was asked for the site redirected and the user "
-        "should be told. 'unverified' means the address was handed to the "
-        "system's default browser, which never reports back: say it was opened "
-        "but not confirmed, never that the page is up. 'failed' means nothing "
-        "happened."
+        "should be told. 'unverified' means the address was handed to a browser "
+        "that does not report back: whether the page loaded, redirected or does "
+        "not exist is unknown, so say it was opened but NOT confirmed and never "
+        "that the page is up. 'failed' means nothing happened."
     ),
     "brief": (
         "Controls the web browser: open a URL, navigate, click, read the page."

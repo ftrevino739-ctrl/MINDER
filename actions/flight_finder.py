@@ -7,8 +7,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from config import is_windows, is_mac, is_linux
-# Initialize safe Unicode logging for legacy Windows console code pages.
-import core
 
 def _get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -21,11 +19,8 @@ API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 
 
 def _get_api_key() -> str:
-    try:
-        from memory.config_manager import get_gemini_key
-        return str(get_gemini_key() or "")
-    except Exception:
-        return ""
+    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)["gemini_api_key"]
 
 _MONTH_MAP: dict[str, int] = {
 
@@ -276,25 +271,13 @@ def _format_text_report(
     return "\n".join(lines)
 
 def _save_to_desktop(content: str, origin: str, destination: str) -> str:
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    safe_origin = re.sub(r"[^A-Za-z0-9._-]+", "_", origin).strip("._-")[:40] or "origin"
-    safe_destination = re.sub(r"[^A-Za-z0-9._-]+", "_", destination).strip("._-")[:40] or "destination"
-    desktop = Path.home() / "Desktop"
+    ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"flights_{origin}_{destination}_{ts}.txt".replace(" ", "_")
+    desktop  = Path.home() / "Desktop"
     desktop.mkdir(parents=True, exist_ok=True)
-    filepath = None
-    for counter in range(1000):
-        suffix = "" if counter == 0 else f"_{counter}"
-        candidate = desktop / f"flights_{safe_origin}_{safe_destination}_{ts}{suffix}.txt"
-        try:
-            with candidate.open("x", encoding="utf-8") as handle:
-                handle.write(content)
-            filepath = candidate
-            break
-        except FileExistsError:
-            continue
-    if filepath is None:
-        return "Could not save the flight report: too many files already use this timestamp."
+    filepath = desktop / filename
 
+    filepath.write_text(content, encoding="utf-8")
     print(f"[FlightFinder] 💾 Saved: {filepath}")
 
     try:

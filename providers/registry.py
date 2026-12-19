@@ -24,10 +24,7 @@ WHERE THE SETTINGS LIVE
 """
 from __future__ import annotations
 
-import hashlib
 import importlib
-import json
-import threading
 from typing import Any, Optional
 
 from .base import Field, caps_of, validate
@@ -36,18 +33,15 @@ from .base import Field, caps_of, validate
 # see the module docstring. A name here that does not import is reported and
 # skipped, never raised.
 _MODULES: dict[str, tuple[str, ...]] = {
-    "llm": ("llm_openai", "llm_anthropic", "llm_chatgpt"),
+    "llm": ("llm_openai",),
     "stt": ("stt_whisper",),
-    "tts": ("tts_piper", "tts_system", "tts_elevenlabs", "tts_xkiro"),
+    "tts": ("tts_piper", "tts_system", "tts_elevenlabs"),
     "engine": ("engine_pipeline",),
 }
 
 _declarations: dict[str, dict] = {}     # id -> PROVIDER, for modules imported so far
 _instances: dict[str, Any] = {}         # id -> built provider, keyed by config
 _failed: dict[str, str] = {}            # module name -> why it would not import
-_instances_lock = threading.RLock()  # protects cache and in-flight build records
-_building: dict[str, threading.Event] = {}
-_registry_generation = 0
 
 
 def _load(module_name: str) -> Optional[dict]:
@@ -128,118 +122,46 @@ def failures() -> dict[str, str]:
 #  Building one
 # ─────────────────────────────────────────────────────────────────────────────
 def _fingerprint(provider_id: str, cfg: dict) -> str:
-    # "log" is a callable handed in by whoever built this, not a setting. It
+    #  is a callable handed in by whoever built this, not a setting. It
     # differs between the panel and the session and would make every provider
     # look newly configured, defeating the cache that exists so a 300 MB speech
     # model is loaded once.
-    #
-    # Hash the configuration rather than embedding it in the in-memory cache
-    # key. Provider settings include API keys and access tokens; raw credentials
-    # have no reason to be retained in dictionary keys or exposed by a debug
-    # inspection of the registry.
-    items = sorted((str(k), str(v)) for k, v in cfg.items() if k != "log")
-    payload = json.dumps([provider_id, items], ensure_ascii=False,
-                         separators=(",", ":"))
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    return provider_id + "|" + digest
+    items = sorted((k, str(v)) for k, v in cfg.items() if k != "log")
+    return provider_id + "|" + "|".join(f"{k}={v}" for k, v in items)
 
 
 def build(provider_id: str, cfg: dict):
-    """Build one provider instance per config without duplicate model loads.
+    """A live provider, built once per distinct configuration.
 
-    A Whisper/Piper factory may download or load hundreds of megabytes. Only
-    cache bookkeeping happens under the global lock; the expensive factory runs
-    outside it so APPLY/reset never waits for a model to finish loading.
-
-    Catalog entries marked disabled are blocked here as well as in the UI. The
-    UI is not a security boundary: a stale or manually edited config must not
-    route an Anthropic/Bedrock/OAuth selection through the generic adapter.
+    Cached because a provider may hold something expensive — a loaded speech
+    model is hundreds of megabytes and takes seconds to bring up, and rebuilding
+    it per request would make local mode unusable. The cache key is the
+    configuration itself, so changing the model in the panel produces a new
+    instance rather than silently reusing the old one.
     """
+    key = _fingerprint(provider_id, cfg)
+    if key in _instances:
+        return _instances[key]
+
     decl = get_declaration(provider_id)
     if decl is None:
         raise LookupError(f"no provider called {provider_id!r}")
+    if not decl.get("_available", True):
+        missing = ", ".join(decl.get("requires", ()))
+        raise RuntimeError(f"{decl['label']} needs {missing}, which is not installed")
 
-    # Keep the legacy unscoped provider id usable for old configurations, but
-    # require every explicit "<provider>@<service>" selection to resolve to a
-    # real, enabled catalog row before consulting the instance cache/factory.
-    _base, separator, service_id = (provider_id or "").partition("@")
-    if separator:
-        catalog = decl.get("catalog") or ()
-        entry = next((row for row in catalog
-                      if row.get("id") == service_id), None)
-        if entry is None:
-            raise LookupError(
-                f"no service {service_id!r} in provider {decl.get('id')!r}")
-        if entry.get("enabled") is False:
-            note = str(entry.get("note") or "").strip()
-            reason = f": {note}" if note else ""
-            raise RuntimeError(
-                f"{entry.get('label') or service_id} is not available yet{reason}")
-
-    key = _fingerprint(provider_id, cfg)
-
-    while True:
-        with _instances_lock:
-            cached = _instances.get(key)
-            if cached is not None:
-                return cached
-            pending = _building.get(key)
-            if pending is None:
-                pending = threading.Event()
-                _building[key] = pending
-                generation = _registry_generation
-                owner = True
-            else:
-                owner = False
-
-        if not owner:
-            # Another worker is constructing this exact provider configuration.
-            # Wait without holding the registry lock; a reset remains immediate.
-            pending.wait()
-            continue
-
-        try:
-            decl = get_declaration(provider_id)
-            if decl is None:
-                raise LookupError(f"no provider called {provider_id!r}")
-            if not decl.get("_available", True):
-                missing = ", ".join(decl.get("requires", ()))
-                raise RuntimeError(
-                    f"{decl['label']} needs {missing}, which is not installed")
-
-            instance = decl["factory"](cfg)
-            if not hasattr(instance, "caps"):
-                instance.caps = caps_of(decl)
-        except BaseException:
-            with _instances_lock:
-                if _building.get(key) is pending:
-                    _building.pop(key, None)
-                pending.set()
-            raise
-
-        with _instances_lock:
-            # If settings were applied while this provider was loading, return
-            # the instance to its original caller but do not repopulate the
-            # cache that reset just cleared.
-            if generation == _registry_generation:
-                _instances[key] = instance
-            if _building.get(key) is pending:
-                _building.pop(key, None)
-            pending.set()
-        return instance
+    inst = decl["factory"](cfg)
+    if not hasattr(inst, "caps"):
+        inst.caps = caps_of(decl)
+    _instances[key] = inst
+    return inst
 
 
 def reset() -> None:
-    """Invalidate cached providers immediately after an explicit settings change.
-
-    A model loading in another thread is not joined or cancelled. Its result
-    will be returned to that existing caller but will not be reinserted into
-    the cache after this generation changes.
-    """
-    global _registry_generation
-    with _instances_lock:
-        _registry_generation += 1
-        _instances.clear()
+    """Drop every built provider. Called when the panel applies a change, so a
+    new setting takes effect without a restart — the same promise the voice and
+    audio-device pickers already make."""
+    _instances.clear()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

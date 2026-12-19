@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from importlib.util import find_spec
 from typing import AsyncIterator
 
@@ -57,6 +58,31 @@ DEFAULT_MODEL = MODELS[0]
 _PCM = "pcm_24000"
 _MP3 = "mp3_44100_128"
 
+# The shape of a voice ID: one run of letters and digits. A voice NAME almost
+# never looks like that — it has spaces, punctuation, or is far shorter.
+_VOICE_ID = re.compile(r"[A-Za-z0-9]{16,40}")
+
+
+def _match_voice(wanted: str, voices: list[tuple[str, str]]) -> str:
+    """The ID for `wanted`, which may already be an ID or may be a voice's name.
+
+    Earlier panels saved the name of a listed voice instead of its ID, and the
+    API answered every sentence with "invalid ID". Matching the name against the
+    account's own voices repairs such a setting without the user doing anything.
+    Empty string when nothing on the account matches.
+    """
+    wanted = (wanted or "").strip()
+    if not wanted:
+        return ""
+    for voice_id, name in voices:
+        if voice_id == wanted:
+            return voice_id
+    folded = wanted.casefold()
+    for voice_id, name in voices:
+        if str(name).strip().casefold() == folded:
+            return voice_id
+    return ""
+
 
 class ElevenLabsTTS:
     def __init__(self, cfg: dict):
@@ -70,6 +96,27 @@ class ElevenLabsTTS:
         self.base = API
         # None until the first request has learned what this account may have.
         self._format: str | None = None
+        # The voice value last looked up by name, so a lookup happens once.
+        self._resolved_from = ""
+
+    def _resolve_voice(self) -> None:
+        """Turn a saved voice NAME into its ID, once. Never raises.
+
+        Only values that do not look like an ID are looked up, so a correctly
+        configured voice costs nothing extra.
+        """
+        wanted = self.voice_id
+        if (not wanted or not self.key or _VOICE_ID.fullmatch(wanted)
+                or wanted == self._resolved_from):
+            return
+        self._resolved_from = wanted
+        try:
+            found = _match_voice(wanted, self.voices())
+        except Exception:
+            return
+        if found:
+            self.voice_id = found
+            self._resolved_from = found
 
     # ── requests ─────────────────────────────────────────────────────────────
     def _headers(self) -> dict:
@@ -84,9 +131,8 @@ class ElevenLabsTTS:
                                "similarity_boost": self.similarity},
         }
 
-    async def _stream_once(self, cl, text: str, fmt: str,
-                           voice_id: str) -> AsyncIterator[bytes]:
-        url = f"{API}/text-to-speech/{voice_id}/stream"
+    async def _stream_once(self, cl, text: str, fmt: str) -> AsyncIterator[bytes]:
+        url = f"{API}/text-to-speech/{self.voice_id}/stream"
         async with cl.stream("POST", url, headers=self._headers(),
                              params={"output_format": fmt},
                              json=self._payload(text)) as r:
@@ -100,48 +146,41 @@ class ElevenLabsTTS:
     async def speak(self, text: str, voice: str = "") -> AsyncIterator[bytes]:
         import httpx
 
-        # Provider instances are cached and can serve overlapping turns. Keep
-        # the requested voice local rather than mutating shared configuration.
-        selected_voice = str(voice or self.voice_id).strip()
+        if voice:
+            self.voice_id = voice
         if not self.key:
             raise RuntimeError("no ElevenLabs API key is set")
-        if not selected_voice:
+        if not self.voice_id:
             raise RuntimeError("no ElevenLabs voice is chosen")
+        await asyncio.to_thread(self._resolve_voice)
         text = (text or "").strip()
         if not text:
             return
 
         async with httpx.AsyncClient(timeout=60.0) as cl:
             fmt = self._format or _PCM
-            emitted = False
             try:
-                async for piece in self._emit(cl, text, fmt, selected_voice):
-                    if piece:
-                        emitted = True
-                        yield piece
+                async for piece in self._emit(cl, text, fmt):
+                    yield piece
                 self._format = fmt
                 return
             except _HttpError as e:
-                # Only a response that explicitly names the PCM/format limit
-                # can select MP3. Authentication, invalid voices and other
-                # request errors must remain visible as errors.
-                if (fmt != _PCM or emitted or not _pcm_format_rejected(e)):
+                # 422 on the PCM request is the tier refusing the format, not a
+                # bad voice or a bad key. Learn it once and never ask again.
+                if fmt == _PCM and e.status in (400, 401, 422):
+                    self._format = _MP3
+                else:
                     raise RuntimeError(f"{e.status} {_message(e.body)}") from None
 
-            # Do not remember MP3 until the fallback completed successfully.
-            # A failed fallback must not silently change the next request.
-            async for piece in self._emit(cl, text, _MP3, selected_voice):
-                if piece:
-                    yield piece
-            self._format = _MP3
+            async for piece in self._emit(cl, text, _MP3):
+                yield piece
 
-    async def _emit(self, cl, text: str, fmt: str,
-                    voice_id: str) -> AsyncIterator[bytes]:
+    async def _emit(self, cl, text: str, fmt: str) -> AsyncIterator[bytes]:
         if fmt == _PCM:
             # Already 24 kHz mono 16-bit — exactly what the speaker wants, so it
             # goes straight through, sliced only for the interrupt granularity.
             buf = b""
-            async for piece in self._stream_once(cl, text, fmt, voice_id):
+            async for piece in self._stream_once(cl, text, fmt):
                 buf += piece
                 while len(buf) >= 2400:
                     yield buf[:2400]
@@ -151,7 +190,7 @@ class ElevenLabsTTS:
             return
 
         mp3 = b""
-        async for piece in self._stream_once(cl, text, fmt, voice_id):
+        async for piece in self._stream_once(cl, text, fmt):
             mp3 += piece
         pcm = await asyncio.to_thread(_decode_mp3, mp3)
         for piece in audio.chunk(pcm):
@@ -181,6 +220,13 @@ class ElevenLabsTTS:
         if not self.voice_id:
             names = ", ".join(n for _, n in vs[:4])
             return False, f"Key works. Choose a voice — {len(vs)} available: {names}"
+        found = _match_voice(self.voice_id, vs)
+        if not found and not _VOICE_ID.fullmatch(self.voice_id):
+            return False, (f"No voice called {self.voice_id!r} on this account. "
+                           f"Pick one from the list.")
+        # An ID that is not on the account's own list is left alone, as before:
+        # a voice can be usable without being listed there.
+        self.voice_id = found or self.voice_id
         name = next((n for i, n in vs if i == self.voice_id), self.voice_id)
         note = "" if find_spec("av") else \
             "  (MP3 fallback would need PyAV — only matters on a free tier)"
@@ -199,22 +245,6 @@ def _num(value, default: float) -> float:
         return float(value)
     except (TypeError, ValueError):
         return default
-
-
-def _pcm_format_rejected(error: _HttpError) -> bool:
-    """Whether the response specifically rejects PCM output format.
-
-    A generic 400/422 may mean an invalid voice or payload, and 401 is always
-    an authentication failure. Do not mask those errors with a second request.
-    """
-    if error.status not in (400, 422):
-        return False
-    body = (error.body or "").lower()
-    return any(marker in body for marker in (
-        "pcm", "output_format", "output format", "response_format",
-        "response format", "unsupported format", "format is not supported",
-        "format not supported",
-    ))
 
 
 def _message(body: str) -> str:

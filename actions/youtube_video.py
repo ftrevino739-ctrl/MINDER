@@ -58,11 +58,8 @@ _YT_VIDEO_FILTER = "EgIQAQ%3D%3D"
 
 
 def _get_api_key() -> str:
-    try:
-        from memory.config_manager import get_gemini_key
-        return str(get_gemini_key() or "")
-    except Exception:
-        return ""
+    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)["gemini_api_key"]
 
 
 def _open_url(url: str) -> None:
@@ -197,30 +194,20 @@ def _summarize_with_gemini(transcript: str, video_url: str) -> str:
 
 
 def _save_summary(content: str, video_url: str) -> str:
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    desktop = Path.home() / "Desktop"
+    ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"youtube_summary_{ts}.txt"
+    desktop  = Path.home() / "Desktop"
     desktop.mkdir(parents=True, exist_ok=True)
+    filepath = desktop / filename
 
     header = (
-        f"MINDER — YouTube Summary\n"
+        f"JARVIS — YouTube Summary\n"
         f"{'─' * 50}\n"
         f"URL    : {video_url}\n"
         f"Date   : {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
         f"{'─' * 50}\n\n"
     )
-    filepath = None
-    for counter in range(1000):
-        suffix = "" if counter == 0 else f"_{counter}"
-        candidate = desktop / f"youtube_summary_{ts}{suffix}.txt"
-        try:
-            with candidate.open("x", encoding="utf-8") as handle:
-                handle.write(header + content)
-            filepath = candidate
-            break
-        except FileExistsError:
-            continue
-    if filepath is None:
-        return "Could not save the YouTube summary: too many files already use this timestamp."
+    filepath.write_text(header + content, encoding="utf-8")
 
     try:
         if is_windows():

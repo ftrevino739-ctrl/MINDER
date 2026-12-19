@@ -82,11 +82,7 @@ class WhisperSTT:
         self.backend = (cfg.get("backend") or "local").strip().lower()
         self.model_name = (cfg.get("model") or DEFAULT_MODEL).strip()
         self.device = (cfg.get("device") or "cpu").strip().lower()
-        language = (cfg.get("language") or "").strip()
-        # Provider settings expose "auto" as a human-readable choice. Whisper's
-        # API expects either a real ISO language code or None; forwarding the
-        # literal "auto" makes faster-whisper reject every transcription.
-        self.language = "" if language.lower() in {"auto", "automatic", "detect"} else language
+        self.language = (cfg.get("language") or "").strip()
         self.base_url = (cfg.get("base_url") or "").strip()
         self.api_key = (cfg.get("api_key") or "").strip()
         self.download_root = (cfg.get("download_root") or "").strip() or None
@@ -190,12 +186,7 @@ class WhisperSTT:
         the assistant with no language at all.
         """
         code = code.strip().lower()
-        # Warm-up deliberately transcribes silence to initialise Whisper's CPU
-        # kernels. Some model versions still attach a language guess to that
-        # empty result; accepting it would poison the first real utterance (for
-        # example, a short Spanish "Hola" could inherit an English warm-up).
-        # A language is useful only when Whisper actually produced words.
-        if not code or not text or not text.strip():
+        if not code:
             return
         if not self.detected_language:
             self.detected_language = code
@@ -231,10 +222,9 @@ class WhisperSTT:
         # The hosted endpoint reports no confidence, so a language it names is
         # taken as it always was — but through the same door, so the first-vs-
         # switch rules stay in one place.
-        transcript = (payload.get("text") or "").strip()
         self._accept_language(
-            str(payload.get("language") or self.language or ""), 1.0, transcript)
-        return transcript
+            str(payload.get("language") or self.language or ""), 1.0, "x" * 99)
+        return (payload.get("text") or "").strip()
 
     # ── the contract ─────────────────────────────────────────────────────────
     async def transcribe(self, pcm: bytes, sample_rate: int = audio.MIC_RATE,

@@ -80,7 +80,6 @@ _DEFAULT_HISTORY_CHARS = 24_000
 _VAD_SILENCE_MS = 700      # quiet for this long after speech = the turn ended
 _VAD_MIN_SPEECH_MS = 250   # shorter than this is a cough, a click, a door
 _VAD_MAX_TURN_S = 30.0     # a runaway stream is flushed rather than kept for ever
-_PTT_MAX_TURN_S = 120.0  # cap an accidentally held microphone buffer at two minutes
 _VAD_FLOOR_MARGIN = 3.5    # speech is this many times the measured noise floor
 _VAD_ABSOLUTE_MIN = 0.006  # ...and never below this, so a silent room's own
                            # floor of near-zero cannot make hiss into speech
@@ -124,9 +123,9 @@ class PipelineEngine:
             "max_tool_chars": llm_caps.get("max_tool_chars"),
             "vision": bool(llm_caps.get("vision")),
             "audio_out": tts is not None,
-            # Automatic interruption is owned by the microphone callback in
-            # main.py and is off unless the user enables it. This engine still
-            # accepts explicit interrupt() calls either way.
+            # A local pipeline has no server deciding when the user has started
+            # talking over it. Until an engine can do that, `interrupt()` stops
+            # playback and this stays false rather than claiming otherwise.
             "barge_in": False,
             "non_blocking": False,
             "resumption": False,
@@ -145,19 +144,11 @@ class PipelineEngine:
         self._queue: asyncio.Queue = asyncio.Queue()
         self._gen: Optional[asyncio.Task] = None
         self._closed = False
-        # The UI can call interrupt() from the Qt/hotkey thread. Keep the
-        # owning loop so task cancellation and event delivery are marshalled
-        # back onto the asyncio loop that created this engine.
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
         # Tool calls handed out and not yet answered. A model that emits two
         # calls in one turn must have BOTH answered before the next generation,
         # or the second result arrives with no call to attach to and several
         # servers reject the whole request for it.
         self._awaiting: dict[str, str] = {}
-        # Tool calls already dispatched when the user interrupted. Their
-        # eventual results are recorded, but must not restart the interrupted
-        # assistant answer after the user has taken the floor.
-        self._interrupted_tool_ids: set[str] = set()
         # What has already been run this turn: signature -> the result the tool
         # gave. Cleared when the user speaks again.
         self._done_calls: dict[str, str] = {}
@@ -168,9 +159,6 @@ class PipelineEngine:
         self._followup = False
         self._mic: list[bytes] = []
         self._mic_bytes = 0
-        self._mic_limit_reported = False
-        # Invalidates an STT request that finishes after the user interrupts.
-        self._speech_epoch = 0
         # Turn detection state. `auto_turn` is off unless something switches it
         # on, so push-to-talk keeps behaving exactly as it does today.
         self.auto_turn = False
@@ -249,65 +237,8 @@ class PipelineEngine:
             if total > self._history_chars:
                 cut = i + 1
                 break
-        if cut < len(self._history) and self._history[cut].get("role") == "tool":
-            # The cut can land in the middle of a multi-tool response. If its
-            # assistant request is immediately before the tool-result group,
-            # move the boundary BACK to that request; otherwise discard the
-            # orphaned results. Moving forward unconditionally would preserve
-            # the assistant tool_calls while deleting the results it requested.
-            group_start = cut
-            while (group_start > 0
-                   and self._history[group_start - 1].get("role") == "tool"):
-                group_start -= 1
-            preceding = group_start - 1
-            if (preceding >= 0
-                    and self._history[preceding].get("role") == "assistant"
-                    and self._history[preceding].get("tool_calls")):
-                cut = preceding
-            else:
-                while (cut < len(self._history)
-                       and self._history[cut].get("role") == "tool"):
-                    cut += 1
-
-        if cut >= len(self._history) and self._history:
-            # The newest message is the one the model must answer. If that
-            # single message is larger than the entire budget, the old logic
-            # trimmed it too and sent an empty conversation to the provider.
-            # Keep the newest entry and trim only its oldest content, retaining
-            # structural fields such as tool_call_id and name.
-            start = len(self._history) - 1
-            if self._history[start].get("role") == "tool":
-                # A tool result without the assistant's matching tool-call
-                # request is invalid chat history. Retain the whole latest
-                # tool exchange as one unit when the result alone exceeds the
-                # budget.
-                while start >= 0 and self._history[start].get("role") == "tool":
-                    start -= 1
-                if start >= 0 and self._history[start].get("tool_calls"):
-                    pass
-                else:
-                    start = len(self._history) - 1
-
-            latest_messages = [dict(item) for item in self._history[start:]]
-            latest = latest_messages[-1]
-            content = latest.get("content")
-            if isinstance(content, str):
-                try:
-                    budget = max(1, int(self._history_chars))
-                except (TypeError, ValueError, OverflowError):
-                    budget = _DEFAULT_HISTORY_CHARS
-                empty = dict(latest)
-                empty["content"] = ""
-                overhead = sum(
-                    len(json.dumps(item, ensure_ascii=False))
-                    for item in latest_messages[:-1]
-                ) + len(json.dumps(empty, ensure_ascii=False))
-                marker = "[Earlier content truncated to fit the model context budget.]\n"
-                available = max(1, budget - overhead - len(marker))
-                if len(content) > available:
-                    latest["content"] = marker + content[-available:]
-            return latest_messages
-
+        while cut < len(self._history) and self._history[cut].get("role") == "tool":
+            cut += 1
         return self._history[cut:]
 
     # ── the four methods main.py calls ───────────────────────────────────────
@@ -323,25 +254,6 @@ class PipelineEngine:
         data = _pcm_of(audio)
         if not data:
             return
-        if not self.auto_turn:
-            # PTT normally ends the buffer on key release. A stuck key or a
-            # missed release must not let one session retain unbounded PCM.
-            from . import audio as _a
-            max_bytes = int(_a.MIC_RATE * _PTT_MAX_TURN_S) * _a.SAMPLE_WIDTH
-            if self._mic_bytes + len(data) > max_bytes:
-                if not self._mic_limit_reported:
-                    self._mic_limit_reported = True
-                    try:
-                        self._log(
-                            "SYS: Push-to-talk audio reached its "
-                            f"{_PTT_MAX_TURN_S:g}-second buffer limit. "
-                            "Release PTT to transcribe the captured audio; "
-                            "later microphone frames are not being buffered."
-                        )
-                    except Exception:
-                        pass
-                return
-
         self._mic.append(data)
         self._mic_bytes += len(data)
         if self.auto_turn:
@@ -358,13 +270,6 @@ class PipelineEngine:
 
         rms = float(np.sqrt(np.mean(samples * samples)))
         ms = samples.size / _a.MIC_RATE * 1000.0
-        max_bytes = int(_a.MIC_RATE * _VAD_MAX_TURN_S) * _a.SAMPLE_WIDTH
-        if self._mic_bytes >= max_bytes:
-            # Check before the speech/quiet branches: continuous speech used to
-            # return early forever and bypass the old maximum-turn check.
-            self._reset_vad()
-            await self.flush_microphone()
-            return
 
         # The floor tracks downward quickly and upward slowly: a room that goes
         # quiet should be recognised at once, while one loud moment must not
@@ -384,11 +289,6 @@ class PipelineEngine:
             return
 
         if not self._vad_started:
-            # A quiet frame before speech starts separates two noise bursts.
-            # Do not add their durations together: otherwise several clicks or
-            # coughs, spread across a long pause, eventually cross the minimum
-            # speech threshold and create a phantom user turn.
-            self._vad_speech_ms = 0.0
             # Nothing said yet. Do not let a long quiet stretch accumulate into
             # a buffer that will be transcribed as silence — keep only enough to
             # carry the leading consonant of whatever comes next.
@@ -399,7 +299,8 @@ class PipelineEngine:
             return
 
         self._vad_quiet_ms += ms
-        if self._vad_quiet_ms >= _VAD_SILENCE_MS:
+        max_bytes = int(_a.MIC_RATE * _VAD_MAX_TURN_S) * _a.SAMPLE_WIDTH
+        if self._vad_quiet_ms >= _VAD_SILENCE_MS or self._mic_bytes >= max_bytes:
             self._reset_vad()
             await self.flush_microphone()
 
@@ -442,25 +343,19 @@ class PipelineEngine:
         """Tool results. Returns immediately — see the module docstring."""
         if self._closed:
             return
-        self._bind_loop()
         started = self._timing.get("tool_at")
         if started:
             self._tick("tools", time.monotonic() - started)
             self._timing["tool_names"] = ", ".join(
                 sorted(set(self._awaiting.values()))) or ""
-        interrupted_flags: list[bool] = []
         for fr in function_responses or []:
             call_id = str(getattr(fr, "id", "") or "")
             name = str(getattr(fr, "name", "") or self._awaiting.get(call_id, ""))
             payload = getattr(fr, "response", None)
             if isinstance(payload, dict) and "result" in payload:
                 payload = payload["result"]
-            was_interrupted = bool(call_id and call_id in self._interrupted_tool_ids)
-            if was_interrupted:
-                self._interrupted_tool_ids.discard(call_id)
-            interrupted_flags.append(was_interrupted)
             sig = getattr(self, "_pending_sigs", {}).pop(call_id, "")
-            if sig and not was_interrupted:
+            if sig:
                 self._done_calls[sig] = _stringify(payload)
             self._history.append({
                 "role": "tool",
@@ -470,29 +365,18 @@ class PipelineEngine:
             })
             self._awaiting.pop(call_id, None)
 
-        # Only ask the model again once every active call it made has an answer.
-        # A batch containing only late responses for the interrupted turn is
-        # recorded in history but must not revive that answer.
-        all_results_were_interrupted = bool(interrupted_flags) and all(interrupted_flags)
-        if not self._awaiting and not all_results_were_interrupted:
+        # Only ask the model again once every call it made has an answer.
+        if not self._awaiting:
             self._start_generation()
 
     async def receive(self) -> AsyncIterator[Msg]:
-        self._bind_loop()
         while True:
             msg = await self._queue.get()
             if msg is None:
                 return
             yield msg
 
-    def _bind_loop(self) -> asyncio.AbstractEventLoop:
-        """Remember the loop that owns this engine's tasks and queue."""
-        loop = asyncio.get_running_loop()
-        self._loop = loop
-        return loop
-
     async def close(self) -> None:
-        self._bind_loop()
         self._closed = True
         if self._gen and not self._gen.done():
             self._gen.cancel()
@@ -520,53 +404,14 @@ class PipelineEngine:
 
     # ── interruption ─────────────────────────────────────────────────────────
     def interrupt(self) -> None:
-        """Stop generation safely from the Qt thread or the asyncio loop.
+        """Stop the current generation. Called when the user talks over it.
 
-        main.py can invoke this from a UI/hotkey callback. Task.cancel() is not
-        thread-safe, so state changes are marshalled to the loop that owns the
-        task. A terminal event is queued too, allowing main.py to clear its
-        interrupted-turn flag and resume listening.
+        The generation is cancelled but the history is left as it is: whatever
+        was already said was heard, and deleting it would make the assistant
+        deny having said something the user is replying to.
         """
-        loop = self._loop
-        if loop is None or loop.is_closed():
-            return
-
-        try:
-            running_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            running_loop = None
-
-        if running_loop is loop:
-            self._interrupt_on_loop()
-        else:
-            try:
-                loop.call_soon_threadsafe(self._interrupt_on_loop)
-            except RuntimeError:
-                # The owning loop may have started shutting down.
-                return
-
-    def _interrupt_on_loop(self) -> None:
-        """Cancel provider work and close the current UI turn on its loop."""
-        if self._closed:
-            return
-        # An STT request runs independently of model generation. If it finishes
-        # after this interrupt, its old transcript must not become a new turn.
-        self._speech_epoch += 1
-        self._mic.clear()
-        self._mic_bytes = 0
-        self._mic_limit_reported = False
-        self._reset_vad()
         if self._gen and not self._gen.done():
             self._gen.cancel()
-        # Tools already dispatched are not force-killed, but their eventual
-        # responses must not restart the assistant turn the user stopped.
-        self._interrupted_tool_ids.update(self._awaiting)
-        # Detach the stopped turn from future tool responses. Their IDs remain
-        # marked so late results can be logged without mutating a newer turn.
-        self._awaiting.clear()
-        # Do not restart a queued system injection after the user interrupts.
-        self._followup = False
-        self._queue.put_nowait(Msg.turn_end())
 
     # ── generation ───────────────────────────────────────────────────────────
     def _queue_generation(self) -> None:
@@ -582,7 +427,6 @@ class PipelineEngine:
         Nothing that arrives this way is urgent enough to destroy an answer the
         user is waiting for. It waits its turn.
         """
-        self._bind_loop()
         if self._gen and not self._gen.done():
             self._followup = True
             return
@@ -591,7 +435,6 @@ class PipelineEngine:
     def _start_generation(self) -> None:
         """Generate now, replacing anything running. Only used where the
         conversation genuinely moved on — a tool result completing the turn."""
-        self._bind_loop()
         if self._gen and not self._gen.done():
             self._gen.cancel()
         self._gen = asyncio.create_task(self._generate())
@@ -756,6 +599,8 @@ class PipelineEngine:
         from . import audio as _a
 
         t0 = time.monotonic()
+        first = None
+        total = 0
         # The language the user was heard speaking, handed to a voice that has
         # one per language. A voice that does not take the argument never sees
         # it — this is the only place that knows both halves.
@@ -763,72 +608,22 @@ class PipelineEngine:
         language = getattr(self._stt, "detected_language", "")
         if language and _accepts_language(self._tts):
             kwargs["language"] = language
-
-        attempt = 0
-        while True:
-            first = None
-            total = 0
-            has_signal = False
-            trailing_byte = b""
-            try:
-                async for pcm in self._tts.speak(text, **kwargs):
-                    if pcm is None or pcm == b"":
-                        continue
-                    if not isinstance(pcm, (bytes, bytearray, memoryview)):
-                        raise TypeError(
-                            "the voice provider yielded non-byte audio; expected "
-                            "24 kHz mono 16-bit PCM"
-                        )
-
-                    # Providers stream at arbitrary transport boundaries. A
-                    # network packet may end between the low and high byte of
-                    # one 16-bit sample, so carry that byte into the next block.
-                    block = trailing_byte + bytes(pcm)
-                    trailing_byte = block[-1:] if len(block) % 2 else b""
-                    if trailing_byte:
-                        block = block[:-1]
-                    if not block:
-                        continue
-
+        try:
+            async for pcm in self._tts.speak(text, **kwargs):
+                if pcm:
                     if first is None:
                         first = time.monotonic() - t0
-                    total += len(block)
-                    has_signal = has_signal or any(block)
-                    await self._emit(Msg.audio(block))
-
-                if trailing_byte:
-                    raise RuntimeError(
-                        "the voice provider ended with an incomplete 16-bit PCM sample"
-                    )
-                if total == 0 or not has_signal:
-                    raise RuntimeError(
-                        "the voice provider returned no audible PCM audio"
-                    )
-                break
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                # Retrying after audio reached the speaker would repeat the
-                # beginning of a sentence. Retry only a transient failure that
-                # happened before the first complete PCM sample was emitted.
-                if (attempt == 0 and total == 0
-                        and _is_transient_provider_error(e)):
-                    attempt = 1
-                    try:
-                        self._log(
-                            "SYS: Voice connection interrupted before audio; "
-                            "retrying synthesis once."
-                        )
-                    except Exception:
-                        pass
-                    await asyncio.sleep(0.25)
-                    continue
-
-                # Speech failing is NOT the model failing. Keep the answer text
-                # and turn completion intact, and identify the voice as the
-                # failed component rather than blaming the language model.
-                self._report("the voice", self._tts, e)
-                return
+                    total += len(pcm)
+                    await self._emit(Msg.audio(pcm))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            # Speech failing is NOT the model failing, and saying so was wrong
+            # in a way that cost real time: with a broken voice the assistant
+            # reported "I could not reach the model", which sent the search to
+            # the language model — the one part that was working.
+            self._report("the voice", self._tts, e)
+            return
 
         # Accumulated rather than assigned: a turn that calls a tool speaks
         # twice, and the report should show what the voice cost for the whole
@@ -964,14 +759,9 @@ class PipelineEngine:
         the engine should not be the thing guessing when someone stopped
         talking.
         """
-        # Audio callbacks can race with application shutdown. Once closed,
-        # do not start a potentially slow model/API request or emit a transcript
-        # into a receive queue whose consumer has already been stopped.
-        if self._closed or self._stt is None or not self._mic:
+        if self._stt is None or not self._mic:
             return ""
-        speech_epoch = self._speech_epoch
         pcm, self._mic, self._mic_bytes = b"".join(self._mic), [], 0
-        self._mic_limit_reported = False
         from . import audio as _a
 
         self._timing = {"heard_s": _a.duration_s(pcm, sample_rate)}
@@ -979,33 +769,7 @@ class PipelineEngine:
         try:
             text = (await self._stt.transcribe(pcm, sample_rate)).strip()
         except Exception as e:
-            if self._closed or speech_epoch != self._speech_epoch:
-                return ""
-            if _is_transient_provider_error(e):
-                try:
-                    self._log(
-                        "SYS: Speech recognition connection interrupted; "
-                        "retrying this utterance once."
-                    )
-                except Exception:
-                    pass
-                await asyncio.sleep(0.25)
-                if self._closed or speech_epoch != self._speech_epoch:
-                    return ""
-                try:
-                    text = (await self._stt.transcribe(pcm, sample_rate)).strip()
-                except Exception as retry_error:
-                    if self._closed or speech_epoch != self._speech_epoch:
-                        return ""
-                    self._report("speech recognition", self._stt, retry_error)
-                    return ""
-            else:
-                self._report("speech recognition", self._stt, e)
-                return ""
-        # The user may have pressed interrupt while Whisper or a hosted STT
-        # request was awaiting its result. Do not let that late transcript
-        # enter history or start a fresh generation after the stop signal.
-        if self._closed or speech_epoch != self._speech_epoch:
+            self._report("speech recognition", self._stt, e)
             return ""
         self._timing["stt"] = time.monotonic() - t0
         if text:
@@ -1049,26 +813,12 @@ class _ReasoningFilter:
 
     _OPEN = ("<think>", "<thinking>", "<reasoning>")
     _CLOSE = ("</think>", "</thinking>", "</reasoning>")
+    _HOLD = max(len(t) for t in _OPEN + _CLOSE)
 
     def __init__(self) -> None:
         self._buf = ""
         self._inside = False
         self.hid = 0            # characters removed, for the timing report
-
-    @staticmethod
-    def _possible_tag_suffix(text: str, tags: tuple[str, ...]) -> int:
-        """Length of the longest tail that could still complete one of tags.
-
-        Holding a fixed number of characters from every chunk delayed speech
-        even when the chunk ended in ordinary punctuation. Only an actual
-        partial tag needs to wait for the next provider token.
-        """
-        maximum = min(len(text), max((len(tag) - 1 for tag in tags), default=0))
-        for size in range(maximum, 0, -1):
-            suffix = text[-size:]
-            if any(tag.startswith(suffix) for tag in tags):
-                return size
-        return 0
 
     def feed(self, chunk: str) -> str:
         """Whatever of `chunk` is safe to say out loud."""
@@ -1090,23 +840,25 @@ class _ReasoningFilter:
             self._buf = self._buf[idx + len(tag):]
             self._inside = True
 
-        # Retain only a suffix that could genuinely finish a tag. A sentence
-        # ending in ". " is safe immediately; a tail like "<thi" is not.
+        # Hold back enough characters to recognise a tag that is still arriving,
+        # WHETHER OR NOT we are inside a block.
+        #
+        # The first version cleared the buffer outright while inside, on the
+        # reasoning that all of it was hidden anyway. It is — but the tail of it
+        # may be the first half of the CLOSING tag, and dropping that means the
+        # block never ends and the entire rest of the answer is swallowed.
+        # Measured against a stream split character by character, the whole reply
+        # disappeared.
+        keep = self._HOLD - 1
         if self._inside:
-            keep = self._possible_tag_suffix(self._buf, self._CLOSE)
-            hidden = len(self._buf) - keep
-            if hidden:
-                self.hid += hidden
-                self._buf = self._buf[-keep:] if keep else ""
+            if len(self._buf) > keep:
+                self.hid += len(self._buf) - keep
+                self._buf = self._buf[-keep:]
             return "".join(out)
 
-        keep = self._possible_tag_suffix(self._buf, self._OPEN)
-        if keep:
+        if len(self._buf) > keep:
             out.append(self._buf[:-keep])
             self._buf = self._buf[-keep:]
-        else:
-            out.append(self._buf)
-            self._buf = ""
         return "".join(out)
 
     def flush(self) -> str:
@@ -1311,33 +1063,6 @@ def _failure_line(what: str, exc: Exception) -> str:
         return (f"I could not reach {what}. It looks like the server is not "
                 f"running or the address is wrong — the details are in the log.")
     return f"Something went wrong with {what}. The details are in the log."
-
-
-def _is_transient_provider_error(exc: Exception) -> bool:
-    """Only retry failures that may clear without changing configuration.
-
-    Authentication, malformed PCM, missing executables and invalid settings are
-    not transient. Network timeouts/disconnects and selected server-side HTTP
-    responses are; the callers still cap retries at one.
-    """
-    if isinstance(exc, (TimeoutError, ConnectionError)):
-        return True
-
-    name = type(exc).__name__.lower()
-    if name in {
-        "connecterror", "connecttimeout", "readtimeout", "writetimeout",
-        "pooltimeout", "networkerror", "readerror", "writeerror",
-        "remoteprotocolerror",
-    }:
-        return True
-
-    response = getattr(exc, "response", None)
-    status = getattr(response, "status_code", None)
-    if status is None:
-        match = re.match(r"^\s*(?:HTTP\s*)?(408|425|500|502|503|504)\b",
-                         str(exc), flags=re.IGNORECASE)
-        status = int(match.group(1)) if match else None
-    return status in {408, 425, 500, 502, 503, 504}
 
 
 def _pcm_of(audio: Any) -> bytes:

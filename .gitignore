@@ -1,11 +1,11 @@
-# ── MINDER — what never belongs in the repository ───────────────────────────
+# ── MARK LVIII — what never belongs in the repository ──────────────────────────
 # Everything listed here is created by the app on first run. A fresh clone with
 # none of it present boots straight to the setup screen, which is the intended
 # first experience — so nothing here needs to be committed, and some of it must
 # never be.
 
 # ── Secrets. Committing any of these publishes them. ──────────────────────────
-config/api_keys.json          # provider and plugin API keys
+config/api_keys.json          # your Gemini API key, plus per-plugin credentials
 config/certs/                 # the dashboard's TLS private key and certificate
 config/whatsapp_web/          # a LINKED WhatsApp session — committing it hands
                               # somebody your WhatsApp account, not just a key
@@ -17,8 +17,6 @@ config/whatsapp_web/          # a LINKED WhatsApp session — committing it hand
 
 # ── Personal data the assistant accumulates about you ─────────────────────────
 memory/long_term.json
-memory/conversations.json
-memory/short_term.json
 memory/*.db
 
 # ── Python build noise ────────────────────────────────────────────────────────
@@ -44,10 +42,6 @@ ENV/
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# ── Local custom wake-word models (see WAKE_WORD.md) ──────────────────────────
-models/wake/*.onnx
-models/wake/*.tflite
 
 # ── Runtime output ────────────────────────────────────────────────────────────
 *.log

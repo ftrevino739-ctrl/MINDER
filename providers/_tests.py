@@ -35,7 +35,6 @@ import asyncio
 import json
 import sys
 import threading
-import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -218,286 +217,6 @@ async def test_real_caller_shapes():
     await eng.send_realtime_input(audio=None)
     check("dict / bytes / None also accepted", eng._mic_bytes == 520,
           str(eng._mic_bytes))
-
-
-async def test_auto_vad_drives_the_full_voice_pipeline():
-    """Mic PCM -> VAD silence boundary -> STT -> LLM -> TTS -> speaker events."""
-    import numpy as np
-
-    from providers.engine_pipeline import PipelineEngine
-
-    section("[1b] Automatic turn detection carries speech through the full pipeline")
-    stt, tts = FakeSTT(), FakeTTS()
-    llm = FakeLLM([[{"text": "Hello, MINDER."}]])
-    engine = PipelineEngine(llm, stt=stt, tts=tts, config=Cfg(),
-                            log=lambda _message: None)
-    engine.auto_turn = True
-
-    received = []
-    finished = asyncio.Event()
-
-    async def collect():
-        async for message in engine.receive():
-            received.append(message)
-            if (message.server_content
-                    and message.server_content.turn_complete):
-                finished.set()
-                return
-
-    task = asyncio.create_task(collect())
-    # 400 ms above the adaptive noise floor is a speech turn. 700 ms of silence
-    # is the configured end-of-turn boundary. No external mic or device needed.
-    speech = np.full(160, 4000, dtype=np.int16).tobytes()  # 10 ms at 16 kHz
-    silence = bytes(160 * 2)
-    try:
-        for _ in range(40):
-            await engine.send_realtime_input(audio=speech)
-        for _ in range(70):
-            await engine.send_realtime_input(audio=silence)
-
-        await asyncio.wait_for(finished.wait(), 10)
-
-        heard = [
-            m.server_content.input_transcription.text
-            for m in received
-            if m.server_content and m.server_content.input_transcription
-        ]
-        said = [
-            m.server_content.output_transcription.text
-            for m in received
-            if m.server_content and m.server_content.output_transcription
-        ]
-        audio_bytes = sum(
-            len(m.data) for m in received if m.data
-        )
-
-        check("speech frames are transcribed after the silence boundary",
-              heard == ["open the browser"], str(heard))
-        check("the selected LLM receives exactly one user turn",
-              len(llm.seen) == 1 and
-              llm.seen[0][-1]["content"] == "open the browser",
-              str(llm.seen))
-        check("assistant transcript reaches the event stream",
-              "".join(said) == "Hello, MINDER.", repr(said))
-        check("the configured TTS speaks the answer",
-              tts.said == ["Hello, MINDER."], str(tts.said))
-        check("speaker PCM is emitted",
-              audio_bytes > 0, f"{audio_bytes} bytes")
-    except Exception as exc:
-        check("automatic voice turn completes",
-              False, f"{type(exc).__name__}: {exc}")
-    finally:
-        task.cancel()
-        await engine.close()
-
-
-async def test_push_to_talk_waits_for_release_before_transcribing():
-    """PTT buffers private mic audio until the release event explicitly flushes it."""
-    import numpy as np
-
-    from providers.engine_pipeline import PipelineEngine
-
-    section("[1c] Push-to-talk buffers audio until release")
-    stt, tts = FakeSTT(), FakeTTS()
-    llm = FakeLLM([[{"text": "I heard you."}]])
-    engine = PipelineEngine(llm, stt=stt, tts=tts, config=Cfg())
-    engine.auto_turn = False
-
-    completed = asyncio.Event()
-    received = []
-
-    async def collect():
-        async for message in engine.receive():
-            received.append(message)
-            if (message.server_content
-                    and message.server_content.turn_complete):
-                completed.set()
-                return
-
-    task = asyncio.create_task(collect())
-    speech = np.full(160, 3500, dtype=np.int16).tobytes()
-    try:
-        for _ in range(40):
-            await engine.send_realtime_input(audio=speech)
-
-        check("audio is buffered while the PTT chord is held",
-              engine._mic_bytes == len(speech) * 40
-              and stt.got == 0 and not llm.seen,
-              f"bytes={engine._mic_bytes}, stt={stt.got}, turns={len(llm.seen)}")
-
-        # This is the same engine method main.py schedules on PTT key release.
-        transcript = await engine.flush_microphone(16000)
-        await asyncio.wait_for(completed.wait(), 10)
-
-        said = [
-            m.server_content.output_transcription.text
-            for m in received
-            if m.server_content and m.server_content.output_transcription
-        ]
-        check("release flushes all held audio to STT",
-              transcript == "open the browser"
-              and stt.got == len(speech) * 40
-              and engine._mic_bytes == 0,
-              f"transcript={transcript!r}, stt_bytes={stt.got}")
-        check("the model is called only after the release",
-              len(llm.seen) == 1
-              and llm.seen[0][-1]["content"] == "open the browser",
-              str(llm.seen))
-        check("the response is spoken",
-              tts.said == ["I heard you."]
-              and "".join(said) == "I heard you.",
-              f"tts={tts.said}, transcript={said}")
-    except Exception as exc:
-        check("push-to-talk release completes the voice turn",
-              False, f"{type(exc).__name__}: {exc}")
-    finally:
-        task.cancel()
-        await engine.close()
-
-
-async def test_microphone_turn_buffers_are_bounded():
-    """A stuck PTT key or continuous auto-VAD speech must not grow PCM forever."""
-    import numpy as np
-    import providers.engine_pipeline as pipeline
-    from providers.engine_pipeline import PipelineEngine
-
-    section("[1d] Microphone turn buffers have hard memory bounds")
-    speech = np.full(160, 3500, dtype=np.int16).tobytes()  # 10 ms at 16 kHz
-
-    # Keep the PTT cap tiny in this test; production is two minutes.
-    previous_ptt_limit = pipeline._PTT_MAX_TURN_S
-    pipeline._PTT_MAX_TURN_S = 0.02
-    ptt_logs = []
-    ptt_stt = FakeSTT()
-    ptt = PipelineEngine(
-        FakeLLM([]), stt=ptt_stt, tts=FakeTTS(), config=Cfg(),
-        log=ptt_logs.append,
-    )
-    ptt.auto_turn = False
-    try:
-        for _ in range(4):
-            await ptt.send_realtime_input(audio=speech)
-
-        check("PTT PCM buffer stops at its configured cap",
-              ptt._mic_bytes == len(speech) * 2 and len(ptt._mic) == 2,
-              f"bytes={ptt._mic_bytes}, chunks={len(ptt._mic)}")
-        check("PTT cap is reported only once per turn",
-              len(ptt_logs) == 1 and "0.02-second" in ptt_logs[0],
-              str(ptt_logs))
-
-        await ptt.flush_microphone(16000)
-        check("release transcribes captured PCM and resets the cap",
-              ptt_stt.got == len(speech) * 2
-              and ptt._mic_bytes == 0
-              and not ptt._mic_limit_reported,
-              f"stt_bytes={ptt_stt.got}, buffered={ptt._mic_bytes}")
-    finally:
-        await ptt.close()
-        pipeline._PTT_MAX_TURN_S = previous_ptt_limit
-
-    # Continuous speech used to return from _watch_for_turn_end before the
-    # maximum-duration branch, so it could bypass the advertised 30s limit.
-    previous_vad_limit = pipeline._VAD_MAX_TURN_S
-    previous_min_speech = pipeline._VAD_MIN_SPEECH_MS
-    pipeline._VAD_MAX_TURN_S = 0.05
-    pipeline._VAD_MIN_SPEECH_MS = 10.0
-    vad_stt = FakeSTT()
-    vad = PipelineEngine(
-        FakeLLM([]), stt=vad_stt, tts=FakeTTS(), config=Cfg(),
-        log=lambda _message: None,
-    )
-    vad.auto_turn = True
-    try:
-        for _ in range(5):
-            await vad.send_realtime_input(audio=speech)
-
-        check("continuous auto-VAD speech flushes at its maximum duration",
-              vad_stt.got == len(speech) * 5 and vad._mic_bytes == 0,
-              f"stt_bytes={vad_stt.got}, buffered={vad._mic_bytes}")
-    finally:
-        await vad.close()
-        pipeline._VAD_MAX_TURN_S = previous_vad_limit
-        pipeline._VAD_MIN_SPEECH_MS = previous_min_speech
-
-
-async def test_spanish_ptt_turn_preserves_transcript_and_speech():
-    """Spanish PTT audio must survive STT -> LLM -> TTS without text loss."""
-    import numpy as np
-
-    from providers.engine_pipeline import PipelineEngine
-
-    section("[1d] Spanish push-to-talk preserves the full voice turn")
-
-    class SpanishSTT(FakeSTT):
-        async def transcribe(self, pcm, sample_rate=16000, language="", log=None):
-            self.got = len(pcm)
-            self.sample_rate = sample_rate
-            self.language = language
-            return "Hola, MINDER. ¿Puedes ayudarme con mi computadora?"
-
-    phrase = "Hola, MINDER. ¿Puedes ayudarme con mi computadora?"
-    answer = "¡Claro! Dime qué necesitas hacer."
-    stt, tts = SpanishSTT(), FakeTTS()
-    llm = FakeLLM([[{"text": answer}]])
-    engine = PipelineEngine(llm, stt=stt, tts=tts, config=Cfg(),
-                            log=lambda _message: None)
-    engine.auto_turn = False
-
-    completed = asyncio.Event()
-    received = []
-
-    async def collect():
-        async for message in engine.receive():
-            received.append(message)
-            if (message.server_content
-                    and message.server_content.turn_complete):
-                completed.set()
-                return
-
-    task = asyncio.create_task(collect())
-    speech = np.full(160, 3500, dtype=np.int16).tobytes()
-    try:
-        for _ in range(40):
-            await engine.send_realtime_input(audio=speech)
-
-        transcript = await engine.flush_microphone(16000)
-        await asyncio.wait_for(completed.wait(), 10)
-
-        heard = [
-            m.server_content.input_transcription.text
-            for m in received
-            if m.server_content and m.server_content.input_transcription
-        ]
-        said = [
-            m.server_content.output_transcription.text
-            for m in received
-            if m.server_content and m.server_content.output_transcription
-        ]
-        speaker_pcm = b"".join(
-            m.data for m in received if m.data
-        )
-
-        check("Spanish transcript keeps accents and punctuation",
-              transcript == phrase and heard == [phrase],
-              f"transcript={transcript!r}, heard={heard!r}")
-        check("LLM receives the exact Spanish transcript",
-              len(llm.seen) == 1 and llm.seen[0][-1]["content"] == phrase,
-              str(llm.seen))
-        check("Spanish answer is forwarded to the selected TTS",
-              " ".join(tts.said) == answer and " ".join(said) == answer,
-              f"tts={tts.said!r}, said={said!r}")
-        check("TTS emits non-empty speaker PCM for the response",
-              len(speaker_pcm) > 0 and len(speaker_pcm) % 2 == 0,
-              f"{len(speaker_pcm)} bytes")
-        check("STT receives the app's 16 kHz microphone format",
-              stt.sample_rate == 16000 and stt.got == len(speech) * 40,
-              f"rate={stt.sample_rate}, bytes={stt.got}")
-    except Exception as exc:
-        check("Spanish PTT voice turn completes",
-              False, f"{type(exc).__name__}: {exc}")
-    finally:
-        task.cancel()
-        await engine.close()
 
 
 async def test_taskgroup_and_tool_loop():
@@ -751,12 +470,9 @@ async def test_failures_name_the_part():
 
     async def run(engine):
         said = []
-        audio = []
 
         async def drain():
             async for m in engine.receive():
-                if m.data:
-                    audio.append(m.data)
                 if m.server_content:
                     if m.server_content.output_transcription:
                         said.append(m.server_content.output_transcription.text)
@@ -767,83 +483,27 @@ async def test_failures_name_the_part():
         await engine.send_client_content(
             turns={"role": "user", "parts": [{"text": "hi"}]})
         await asyncio.wait_for(task, 15)
-        return "".join(said), b"".join(audio)
+        return "".join(said)
 
     logs: list[str] = []
-    said, played = await run(PipelineEngine(LiveLLM(), tts=DeadTTS(), config=Cfg(),
-                                             log=logs.append))
+    said = await run(PipelineEngine(LiveLLM(), tts=DeadTTS(), config=Cfg(),
+                                    log=logs.append))
     check("a broken voice is reported as the VOICE",
           any("the voice failed" in l for l in logs), str(logs))
     check("the voice's address is named",
           any("elevenlabs" in l for l in logs), str(logs))
     check("a broken voice does not stop the answer", said == "Hello.", repr(said))
-    check("a broken voice does not emit fake audio", played == b"", repr(played))
-
-    class SilentTTS:
-        caps = {"audio_out": True}
-        base = "https://voice.example/silent"
-
-        async def speak(self, text, voice=""):
-            if False:
-                yield b""
-
-    silent_logs: list[str] = []
-    silent_said, silent_audio = await run(PipelineEngine(
-        LiveLLM(), tts=SilentTTS(), config=Cfg(), log=silent_logs.append))
-    check("an empty TTS stream is reported as a voice failure",
-          any("returned no audible PCM audio" in line for line in silent_logs),
-          str(silent_logs))
-    check("an empty TTS stream preserves the text answer",
-          silent_said == "Hello." and silent_audio == b"",
-          repr((silent_said, silent_audio)))
-
-    class SplitSampleTTS:
-        caps = {"audio_out": True}
-        base = "https://voice.example/chunked"
-
-        async def speak(self, text, voice=""):
-            # Simulate transport chunks split between the two bytes of samples.
-            yield bytes([1])
-            yield bytes([0, 2, 0])
-
-    split_logs: list[str] = []
-    split_said, split_audio = await run(PipelineEngine(
-        LiveLLM(), tts=SplitSampleTTS(), config=Cfg(), log=split_logs.append))
-    check("PCM sample bytes split across chunks are reassembled",
-          split_audio == bytes([1, 0, 2, 0]), repr(split_audio))
-    check("valid chunk boundaries do not report a voice error",
-          not any("the voice failed" in line for line in split_logs),
-          str(split_logs))
-    check("chunk reassembly preserves the answer",
-          split_said == "Hello.", repr(split_said))
-
-    class TruncatedSampleTTS:
-        caps = {"audio_out": True}
-        base = "https://voice.example/truncated"
-
-        async def speak(self, text, voice=""):
-            yield bytes([1])
-
-    truncated_logs: list[str] = []
-    truncated_said, truncated_audio = await run(PipelineEngine(
-        LiveLLM(), tts=TruncatedSampleTTS(), config=Cfg(), log=truncated_logs.append))
-    check("incomplete PCM sample is reported instead of silently accepted",
-          any("incomplete 16-bit PCM sample" in line for line in truncated_logs),
-          str(truncated_logs))
-    check("truncated PCM does not interrupt the text response",
-          truncated_said == "Hello." and truncated_audio == b"",
-          repr((truncated_said, truncated_audio)))
 
     logs2: list[str] = []
     from providers.llm_openai import OpenAICompatLLM
     dead = OpenAICompatLLM({"base_url": "http://127.0.0.1:9", "model": "m"})
-    said2, audio2 = await run(PipelineEngine(dead, config=Cfg(), log=logs2.append))
+    said2 = await run(PipelineEngine(dead, config=Cfg(), log=logs2.append))
     check("an unreachable model is reported as the MODEL",
           any("the language model failed" in l for l in logs2), str(logs2))
     check("the model's address is named",
           any("127.0.0.1:9" in l for l in logs2), str(logs2))
     check("what it says out loud names the part too",
-          "language model" in said2 and audio2 == b"", repr((said2, audio2)))
+          "language model" in said2, repr(said2))
 
 
 def test_addresses():
@@ -942,75 +602,6 @@ def test_voice_folder_is_writable():
     check(f"the voice folder can be written to ({d})", ok)
     check("a read-only install falls back to a per-user folder",
           "_voice_dir" in dir(tts_piper))
-
-
-async def test_sentences_are_spoken_before_the_model_finishes():
-    """The first complete sentence must reach TTS while the model is still streaming."""
-    from providers.engine_pipeline import PipelineEngine
-
-    section("[26] Complete sentences stream to the voice immediately")
-
-    class LLM:
-        caps = {"tools": False, "tool_format": None}
-        model = "streaming-test"
-
-        def __init__(self):
-            self.tts = None
-            self.spoken_before_second = False
-
-        async def chat(self, messages, tools=None, **kw):
-            yield {"text": "First sentence. "}
-            # The model has not delivered the rest of the answer yet. The
-            # first sentence must already have reached the voice provider.
-            self.spoken_before_second = bool(self.tts.said)
-            yield {"text": "Second sentence."}
-
-    class TTS:
-        caps = {"audio_out": True}
-
-        def __init__(self):
-            self.said = []
-
-        async def speak(self, text, voice="", language=""):
-            self.said.append(text)
-            yield bytes([1, 0]) * 64
-
-    llm, tts = LLM(), TTS()
-    llm.tts = tts
-    engine = PipelineEngine(llm, tts=tts, config=Cfg(), log=lambda _m: None)
-    spoken_text = []
-    audio_bytes = bytearray()
-    ended = False
-
-    async def drain():
-        nonlocal ended
-        async for message in engine.receive():
-            if message.data:
-                audio_bytes.extend(message.data)
-            if message.server_content:
-                output = message.server_content.output_transcription
-                if output and output.text:
-                    spoken_text.append(output.text)
-                if message.server_content.turn_complete:
-                    ended = True
-                    return
-
-    task = asyncio.create_task(drain())
-    await engine.send_client_content(
-        turns={"role": "user", "parts": [{"text": "say two sentences"}]})
-    await asyncio.wait_for(task, 15)
-
-    check("the first sentence reached TTS before the model finished",
-          llm.spoken_before_second, repr(tts.said))
-    check("each complete sentence was synthesised exactly once",
-          tts.said == ["First sentence.", "Second sentence."], repr(tts.said))
-    check("the transcript preserves both sentences in order",
-          "".join(spoken_text) == "First sentence.Second sentence.",
-          repr(spoken_text))
-    check("both sentences produced playable PCM",
-          len(audio_bytes) == 256 and any(audio_bytes),
-          f"{len(audio_bytes)} bytes")
-    check("the streamed answer closes its turn", ended)
 
 
 async def test_it_speaks_before_the_tool_runs():
@@ -1265,10 +856,6 @@ def test_reasoning_is_not_read_aloud():
           run(["<reasoning>a</reasoning>B<thinking>c</thinking>D"]) == "BD")
     check("a reply with no thinking is untouched",
           run(["Just an answer."]) == "Just an answer.")
-    guard = _ReasoningFilter()
-    check("a complete sentence is not held behind the reasoning-tag guard",
-          guard.feed("A complete sentence. ") == "A complete sentence. ",
-          repr(guard._buf))
     check("an unterminated block is dropped, not spoken",
           run(["<think>never finished..."]) == "")
 
@@ -1448,7 +1035,9 @@ def test_panel_settings_survive():
         real = pathlib.Path.write_text
 
         def counted(self, *a, **k):
-            if self.name == "api_keys.json":
+            # The config is written to api_keys.json.tmp and moved into place
+            # in one step (memory/config_manager.py), so either name is a write.
+            if self.name in ("api_keys.json", "api_keys.json.tmp"):
                 writes[0] += 1
             return real(self, *a, **k)
 
@@ -1485,325 +1074,10 @@ def test_panel_settings_survive():
             cfg_file.unlink(missing_ok=True)
 
 
-def test_first_run_setup_overlay():
-    """A pipeline install must not be held hostage by a Gemini API key."""
-    import os
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    section("[20] First-run setup follows the selected engine")
-    try:
-        from PyQt6.QtWidgets import QApplication
-        from PyQt6.QtCore import QCoreApplication, QEvent
-        import ui as UI
-        from memory import config_manager as CM
-    except Exception as e:
-        check("Qt setup overlay available", False, str(e))
-        return
-
-    app = QApplication.instance() or QApplication([])
-    old_dir, old_file = CM.CONFIG_DIR, CM.CONFIG_FILE
-    with tempfile.TemporaryDirectory() as td:
-        CM.CONFIG_DIR = Path(td) / "config"
-        CM.CONFIG_FILE = CM.CONFIG_DIR / "api_keys.json"
-        try:
-            CM.save_provider_mode("pipeline")
-            pipeline_overlay = UI.SetupOverlay()
-            pipeline_results = []
-            pipeline_overlay.done.connect(
-                lambda key, os_name: pipeline_results.append((key, os_name))
-            )
-            pipeline_overlay._key_input.clear()
-            pipeline_overlay._submit()
-            check("pipeline setup accepts an empty Gemini key",
-                  pipeline_results == [("", pipeline_overlay._sel_os)],
-                  str(pipeline_results))
-            pipeline_overlay.close()
-            pipeline_overlay.deleteLater()
-            # Process deferred Qt destruction before creating the next top-level
-            # overlay; this keeps the offscreen CI platform from retaining a
-            # deleted QWidget across two independent dialog lifetimes.
-            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-            app.processEvents()
-
-            CM.save_provider_mode("gemini")
-            gemini_overlay = UI.SetupOverlay()
-            gemini_results = []
-            gemini_overlay.done.connect(
-                lambda key, os_name: gemini_results.append((key, os_name))
-            )
-            gemini_overlay._key_input.clear()
-            gemini_overlay._submit()
-            check("explicit Gemini setup rejects an empty key",
-                  not gemini_results, str(gemini_results))
-            key = "valid-test-gemini-key-long-enough"
-            gemini_overlay._key_input.setText(key)
-            gemini_overlay._submit()
-            check("explicit Gemini setup accepts a supplied key",
-                  gemini_results == [(key, gemini_overlay._sel_os)],
-                  str(gemini_results))
-            gemini_overlay.close()
-            gemini_overlay.deleteLater()
-            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-            app.processEvents()
-
-            # The first-run handler must merge OS setup into the existing file,
-            # not replace provider credentials and user preferences with two keys.
-            from types import SimpleNamespace
-            old_ui_dir, old_ui_file = UI.CONFIG_DIR, UI.API_FILE
-            try:
-                UI.CONFIG_DIR, UI.API_FILE = CM.CONFIG_DIR, CM.CONFIG_FILE
-                CM.save_provider_mode("pipeline")
-                CM.save_pipeline(stt="whisper@local", llm="openai_compat@groq", tts="system")
-                CM.save_provider_config("openai_compat@groq",
-                                        {"model": "test-model", "api_key": "test-secret"})
-                CM.save_assistant_config("MINDER", "local-user")
-                fake_log = SimpleNamespace(append_log=lambda _message: None)
-                fake_window = SimpleNamespace(
-                    _overlay=None, _apply_state=lambda _state: None, _log=fake_log,
-                    _open_providers=lambda: None
-                )
-                UI.MainWindow._on_setup_done(fake_window, "", "windows")
-                saved = json.loads(CM.CONFIG_FILE.read_text(encoding="utf-8"))
-                from memory.credential_vault import as_secret, is_reference
-                stored = saved.get("providers", {}).get("creds", {}).get(
-                    "openai_compat@groq", {})
-                stored_key = stored.get("api_key")
-                resolved_key = as_secret(stored_key) if is_reference(stored_key) else stored_key
-                disk = CM.CONFIG_FILE.read_text(encoding="utf-8")
-                sealed = is_reference(stored_key) and "test-secret" not in disk
-                plaintext = stored_key == "test-secret"
-                check("first-run preserves LLM credentials and model",
-                      resolved_key == "test-secret"
-                      and stored.get("model") == "test-model"
-                      and (sealed or plaintext))
-                check("first-run preserves provider slots and user name",
-                      saved.get("providers", {}).get("pipeline", {}).get("llm") == "openai_compat@groq"
-                      and saved.get("user_name") == "local-user")
-                check("pipeline first-run does not invent a Gemini credential",
-                      "gemini_api_key" not in saved)
-            finally:
-                UI.CONFIG_DIR, UI.API_FILE = old_ui_dir, old_ui_file
-        finally:
-            CM.CONFIG_DIR, CM.CONFIG_FILE = old_dir, old_file
-
-
-def test_pipeline_one_shot_requests_never_fall_back_to_gemini():
-    """Tool helpers must obey the same provider mode as the main voice loop."""
-    from contextlib import ExitStack
-    from types import SimpleNamespace
-    from unittest.mock import patch
-    from core import gemini
-    from memory import config_manager as CM
-    section("[21] One-shot calls respect the selected engine")
-    expected = gemini.PROVIDER_PREFIX + "openai_compat@groq"
-    reply = SimpleNamespace(text="provider reply")
-
-    with ExitStack() as stack:
-        stack.enter_context(patch.object(CM, "get_provider_mode", return_value="pipeline"))
-        stack.enter_context(patch.object(CM, "get_pipeline", return_value={"llm": "openai_compat@groq"}))
-        stack.enter_context(patch.object(gemini, "_provider_settings", return_value=("", False)))
-        provider_call = stack.enter_context(patch.object(gemini, "_provider_call", return_value=reply))
-        key_read = stack.enter_context(patch.object(
-            gemini, "api_key", side_effect=AssertionError("Gemini key read in provider mode")
-        ))
-        result = gemini.call("test request")
-    check("pipeline one-shot uses the configured primary LLM",
-          result is reply and provider_call.call_args.args[0] == expected)
-    check("pipeline one-shot never reads a Gemini API key", not key_read.called)
-
-    with ExitStack() as stack:
-        stack.enter_context(patch.object(CM, "get_provider_mode", return_value="pipeline"))
-        stack.enter_context(patch.object(CM, "get_pipeline", return_value={}))
-        stack.enter_context(patch.object(gemini, "_provider_settings", return_value=("", False)))
-        provider_call = stack.enter_context(patch.object(gemini, "_provider_call"))
-        key_read = stack.enter_context(patch.object(
-            gemini, "api_key", side_effect=AssertionError("Gemini key read in provider mode")
-        ))
-        result = gemini.call("test request")
-    check("pipeline with no LLM returns no answer instead of using Gemini",
-          result is None and not provider_call.called and not key_read.called)
-
-    with ExitStack() as stack:
-        stack.enter_context(patch.object(CM, "get_provider_mode", return_value="gemini"))
-        stack.enter_context(patch.object(gemini, "_provider_settings", return_value=("", False)))
-        provider_call = stack.enter_context(patch.object(gemini, "_provider_call", return_value=reply))
-        key_read = stack.enter_context(patch.object(
-            gemini, "api_key", side_effect=AssertionError("explicit provider must not read Gemini key")
-        ))
-        result = gemini.call(
-            "coding request", provider="openai_compat@groq", provider_only=True
-        )
-    check("an explicitly chosen coding provider stays provider-only",
-          result is reply and provider_call.call_args.args[0] == expected and not key_read.called)
-
-
-def test_coding_projects_use_minder_workspace():
-    """New builds must not be sent into an old Jarvis-named user folder."""
-    from unittest.mock import patch
-    from actions import dev_agent
-    section("[22] Coding workspace uses MINDERProjects")
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        minder = root / "Desktop" / "MINDERProjects"
-        legacy = root / "Desktop" / "JarvisProjects"
-        legacy.mkdir(parents=True)
-        with patch.object(dev_agent, "PROJECTS_DIR", minder), \
-             patch.object(dev_agent, "LEGACY_PROJECTS_DIR", legacy):
-            selected = dev_agent._projects_root()
-        check("new coding output targets MINDERProjects",
-              selected == minder and selected != legacy, str(selected))
-        check("legacy workspace remains in place", legacy.is_dir())
-
-
-def test_web_search_honors_selected_engine():
-    """The provider pipeline must not call Gemini grounding through web search."""
-    from unittest.mock import patch
-    from memory import config_manager as CM
-    from actions import web_search
-    section("[23] Web search follows the selected engine")
-    with patch.object(CM, "get_provider_mode", return_value="pipeline"), \
-         patch.object(web_search, "_quota_blocked_until", 0):
-        check("Gemini grounding is disabled in provider mode",
-              not web_search._gemini_available())
-        check("headlines return without querying Google",
-              web_search._gemini_headlines() == ([], ""))
-        try:
-            web_search._gemini_search("MINDER provider routing test")
-        except web_search._QuotaCooldown:
-            blocked = True
-        else:
-            blocked = False
-        check("Gemini search is blocked before any API request", blocked)
-
-    with patch.object(CM, "get_provider_mode", return_value="gemini"), \
-         patch.object(web_search, "_quota_blocked_until", 0):
-        check("Gemini grounding remains available in explicit Gemini mode",
-              web_search._gemini_available())
-
-
-def test_xkiro_model_catalog_shows_access_tiers():
-    """Do not make a paid model look like a free one in the model picker."""
-    from providers.llm_openai import CATALOG, PRESETS, OpenAICompatLLM
-    section("[24] xKiro shows live model access tiers")
-    entry = next((item for item in CATALOG if item.get("id") == "xkiro"), None)
-    check("xKiro is a first-class provider preset",
-          entry is not None
-          and PRESETS.get("xKiro") == "https://api.xkiro.com/v1"
-          and entry.get("values", {}).get("base_url") == PRESETS["xKiro"])
-    client = OpenAICompatLLM.__new__(OpenAICompatLLM)
-    client.base = "https://api.xkiro.com/v1"
-    rows = [
-        {
-            "id": "mistralai/mistral-small-2603",
-            "display_name": "Mistral Small 4",
-            "access_tier": "free",
-            "context_length": 256000,
-            "capabilities": {"tools": True, "vision": True, "reasoning": True},
-        },
-        {
-            "id": "provider/paid-model",
-            "display_name": "Paid Model",
-            "access_tier": "paid",
-            "capabilities": {"tools": True},
-        },
-        {
-            "id": "provider/premium-model",
-            "display_name": "Premium Model",
-            "access_tier": "premium",
-            "capabilities": {},
-        },
-    ]
-    client._model_rows = lambda timeout=8.0: rows
-    options = dict(client.model_options())
-    free_label = options["mistralai/mistral-small-2603"]
-    check("xKiro free model is clearly labelled FREE",
-          "FREE" in free_label and "Mistral Small 4" in free_label)
-    check("tool and vision capabilities are shown",
-          "TOOLS" in free_label and "VISION" in free_label)
-    check("the model context length is shown",
-          "256K CONTEXT" in free_label)
-    check("paid model is not presented as free",
-          "PAID" in options["provider/paid-model"])
-    check("premium model is distinguished from paid/free",
-          "PREMIUM" in options["provider/premium-model"])
-
-    client.base = "https://api.groq.com/openai/v1"
-    regular = dict(client.model_options())
-    check("other OpenAI-compatible providers keep their plain model labels",
-          regular["mistralai/mistral-small-2603"] == "mistralai/mistral-small-2603")
-
-
-async def test_xkiro_tts_voice_and_audio_contract():
-    """xKiro speech is optional, per-character, and returns speaker-ready PCM."""
-    from providers import registry
-    from providers import audio as provider_audio
-    from providers.tts_xkiro import (
-        API, DEFAULT_MODEL, DEFAULT_VOICE, XKiroTTS, _http_message,
-    )
-    section("[25] xKiro speech provider contract")
-    declaration = registry.get_declaration("xkiro_tts")
-    check("xKiro TTS is registered as a speech provider",
-          bool(declaration) and declaration.get("kind") == "tts")
-    check("xKiro TTS uses the documented speech endpoint",
-          API == "https://api.xkiro.com/v1")
-    from unittest.mock import patch
-    with patch("memory.config_manager.get_provider_config",
-               return_value={"api_key": "shared-xkiro-key"}):
-        reused = XKiroTTS({})
-    check("xKiro TTS reuses the saved LLM key when its own key is blank",
-          reused.key == "shared-xkiro-key")
-    with patch("memory.config_manager.get_provider_config",
-               return_value={"api_key": "shared-xkiro-key"}):
-        separate = XKiroTTS({"api_key": "separate-tts-key"})
-    check("an explicit TTS key overrides the shared LLM key",
-          separate.key == "separate-tts-key")
-    voice = XKiroTTS({"api_key": "test-key"})
-    check("Mexican Female is the default xKiro voice",
-          voice.voice_id == DEFAULT_VOICE == "mexican-female")
-    check("xKiro speech model is the documented model",
-          voice.model == DEFAULT_MODEL == "xkiro-voice")
-    check("speech speed is bounded to the API's supported range",
-          XKiroTTS({"api_key": "x", "speed": 99}).speed == 4.0
-          and XKiroTTS({"api_key": "x", "speed": -2}).speed == 0.25)
-    cache_key = voice._cache_key("Hola, ¿cómo estás?")
-    voice._cache_put(cache_key, b"cached-pcm")
-    check("identical text uses the session cache",
-          voice._cache_get(cache_key) == b"cached-pcm")
-    check("cache keys include voice and synthesis settings",
-          voice._cache_key("Hola") != voice._cache_key("Adiós"))
-    check("cache is bounded and stores only session data",
-          voice._audio_cache_limit == 12 * 1024 * 1024
-          and not hasattr(voice, "cache_file"))
-    payload = voice._payload("Hola", "wav")
-    check("speech requests include the selected voice, WAV, and streamed mode",
-          payload.get("input") == "Hola"
-          and payload.get("voice") == "mexican-female"
-          and payload.get("response_format") == "wav"
-          and payload.get("stream") is True)
-    wav = provider_audio.to_wav(b"\x00\x00" * 1600, rate=16000)
-    pcm = await voice._decode(wav, "wav")
-    check("WAV output is converted to 24 kHz speaker PCM",
-          len(pcm) > 0 and len(pcm) % 2 == 0)
-    check("authentication errors are explained without hiding provider status",
-          "API key" in _http_message(401, '{"error":{"message":"Invalid API key"}}'))
-    check("billing limits are reported distinctly",
-          "limit reached" in _http_message(429, '{"error":{"message":"daily limit"}}'))
-
-    voice.voices = lambda: [("mexican-female", "Mexican Female")]
-    voice._verify_key = lambda: {"object": "usage", "plan": "free"}
-    ok, message = voice.probe()
-    check("xKiro speech probe validates credentials without generating audio",
-          ok and "Key accepted" in message and "Mexican Female" in message)
-
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 async def main() -> int:
     print("providers self-test")
     await test_real_caller_shapes()
-    await test_auto_vad_drives_the_full_voice_pipeline()
-    await test_push_to_talk_waits_for_release_before_transcribing()
-    await test_microphone_turn_buffers_are_bounded()
-    await test_spanish_ptt_turn_preserves_transcript_and_speech()
     await test_taskgroup_and_tool_loop()
     await test_full_stack_over_http()
     test_vision_is_asked_not_guessed()
@@ -1813,7 +1087,6 @@ async def main() -> int:
     test_addresses()
     test_costs_nothing_when_unused()
     await test_it_speaks_before_the_tool_runs()
-    await test_sentences_are_spoken_before_the_model_finishes()
     await test_a_tool_is_not_run_twice()
     await test_injections_are_not_the_user()
     test_what_reaches_the_voice()
@@ -1822,15 +1095,7 @@ async def main() -> int:
     test_voices_follow_the_language()
     test_voice_folder_is_writable()
     test_a_chosen_voice_downloads_itself()
-    # Qt panel behavior is verified separately on Windows; importing/destroying
-    # multiple top-level Qt windows in headless Linux CI intermittently segfaults.
-    # Qt top-level dialog destruction is unstable on some headless runners;
-    # pure config readiness and preservation checks run in the stdlib suite.
-    test_pipeline_one_shot_requests_never_fall_back_to_gemini()
-    test_coding_projects_use_minder_workspace()
-    test_web_search_honors_selected_engine()
-    test_xkiro_model_catalog_shows_access_tiers()
-    await test_xkiro_tts_voice_and_audio_contract()
+    test_panel_settings_survive()
 
     print(f"\n{'=' * 56}")
     print(f"{_ok} passed, {_fail} failed")

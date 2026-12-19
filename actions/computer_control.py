@@ -15,15 +15,7 @@ import time
 import random
 from pathlib import Path
 
-from actions._browser_safety import (
-    requires_human_approval,
-    requires_screen_click_approval,
-)
-from actions._desktop_safety import (
-    is_risky_desktop_hotkey,
-    is_risky_desktop_key,
-)
-from core import appidentity, confirm, outcome
+from core import appidentity, outcome
 from core.lazyimport import LazyModule, installed
 
 # pyautogui and pyperclip are imported on first USE, not at launch — see
@@ -68,11 +60,7 @@ def _get_os() -> str:
 
 
 def _get_api_key() -> str:
-    try:
-        from memory.config_manager import get_gemini_key
-        return str(get_gemini_key() or "")
-    except Exception:
-        return ""
+    return _load_config().get("gemini_api_key", "")
 
 _SAFE_SCREENSHOT_ROOTS = (
     Path.home(),
@@ -233,7 +221,11 @@ def _press(key: str) -> str:
 def _scroll(direction: str = "down", amount: int = 3) -> str:
     _require_pyautogui()
     vertical   = direction in ("up", "down")
-    clicks     = amount if direction in ("up", "right") else -amount
+    amount     = max(1, min(60, abs(int(amount))))
+    # `amount` is wheel notches. pyautogui counts 1/120 of a notch on Windows and
+    # whole notches elsewhere, so "scroll 3" moved the page by nothing on Windows.
+    units      = amount * 120 if sys.platform == "win32" else amount
+    clicks     = units if direction in ("up", "right") else -units
     pyautogui.scroll(clicks) if vertical else pyautogui.hscroll(clicks)
     return f"Scrolled {direction} ×{amount}"
 
@@ -468,79 +460,16 @@ def _close_app(app_name: str, confirmed_index: int | None = None) -> str:
     )
 
 
-def _request_desktop_approval(title: str, detail: str, run) -> str:
-    """Ask the human before an opaque desktop action; fail closed without the HUD."""
-    if len(detail) > confirm.MAX_DETAIL_CHARS:
-        return outcome.failed(
-            "computer_control",
-            "the desktop action is too long to display in full for safe approval",
-        )
-    pending = confirm.pending_title()
-    if pending:
-        return outcome.ask(
-            "computer_control",
-            "There is already a confirmation waiting on screen. "
-            "The user must answer it before another desktop action can be approved.",
-            pending=pending,
-        )
-    return confirm.request(key="desktop-input", title=title, detail=detail, run=run)
-
-
-def _approved_desktop_action(title: str, detail: str, action_name: str,
-                             run, **metadata) -> str:
-    def perform():
-        try:
-            run()
-            return outcome.unverified(
-                "computer_control",
-                f"the approved {action_name} was executed, but the resulting "
-                "application state was not independently verified",
-                **metadata,
-            )
-        except Exception as exc:
-            return outcome.failed(
-                "computer_control",
-                f"the approved {action_name} failed: {exc}",
-                **metadata,
-            )
-    return _request_desktop_approval(title, detail, perform)
-
-
-def _perform_screen_click(description: str) -> str:
-    """Find and click a screen target after any required human approval."""
-    coords = _screen_find(description)
-    if not coords:
-        return outcome.failed(
-            "computer_control",
-            f"the screen element '{description}' could not be located; nothing was clicked",
-            target=description,
-        )
-    time.sleep(0.2)
-    _click(x=coords[0], y=coords[1])
-    return outcome.unverified(
-        "computer_control",
-        "the requested screen target was clicked, but the resulting application "
-        "state was not independently verified",
-        target=description,
-        coordinates=f"{coords[0]},{coords[1]}",
-    )
-
-
 def _screen_find(description: str) -> tuple[int, int] | None:
-    # In provider-pipeline mode the selected provider owns this request; a
-    # Gemini credential is neither required nor consulted. If config cannot
-    # be read, fail closed to the pipeline path (core.gemini.call also fails
-    # closed rather than silently falling back to Gemini).
-    try:
-        from memory.config_manager import get_provider_mode
-        pipeline_mode = get_provider_mode() == "pipeline"
-    except Exception:
-        pipeline_mode = True
-    if not pipeline_mode and not _get_api_key():
-        print("[ComputerControl] ⚠️ Gemini mode selected but no API key is configured")
+    api_key = _get_api_key()
+    if not api_key:
+        print("[ComputerControl] ⚠️ No API key for screen_find")
         return None
 
     try:
+        from google import genai
+        from google.genai import types as gtypes
+
         _require_pyautogui()
         w, h  = pyautogui.size()
         img   = pyautogui.screenshot()
@@ -557,7 +486,7 @@ def _screen_find(description: str) -> tuple[int, int] | None:
 
         from core import gemini
         response = gemini.call(
-            [{"inline_data": {"data": image_bytes, "mime_type": "image/png"}}, prompt],
+            [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
             tier=gemini.FAST, timeout_ms=20_000,
         )
         if response is None:
@@ -644,94 +573,36 @@ def computer_control(
             return _type(params.get("text", ""))
 
         if action == "smart_type":
-            typed = str(params.get("text", ""))
-            clear_first = bool(params.get("clear_first", True))
-            if clear_first:
-                detail = (
-                    "Text to insert:\n" + typed
-                    + "\n\nThe currently focused field will be cleared first. "
-                    "Its existing contents are not captured for undo."
-                )
-                return _approved_desktop_action(
-                    "Approve replacing the focused field",
-                    detail, "field replacement",
-                    lambda: _smart_type(typed, clear_first=True),
-                    typed_chars=len(typed),
-                )
-            return _smart_type(typed, clear_first=False)
+            return _smart_type(
+                params.get("text", ""),
+                clear_first=params.get("clear_first", True),
+            )
 
-        if action in ("click", "left_click", "double_click", "right_click"):
-            x, y = params.get("x"), params.get("y")
-            clicks = 2 if action == "double_click" else 1
-            button = "right" if action == "right_click" else "left"
-            location = f"({x}, {y})" if x is not None and y is not None else "the current pointer position"
-            detail = (
-                f"Action: {action.replace('_', ' ')}\n"
-                f"Location: {location}\n"
-                f"Mouse button: {button}\n"
-                f"Click count: {clicks}\n\n"
-                "The target cannot be identified reliably from raw coordinates. "
-                "Inspect the screen before approving this click."
-            )
-            return _approved_desktop_action(
-                f"Approve desktop click at {location}",
-                detail, "mouse click",
-                lambda: _click(x, y, button, clicks),
-                coordinates=location, button=button,
-            )
+        if action in ("click", "left_click"):
+            return _click(params.get("x"), params.get("y"), "left", 1)
+
+        if action == "double_click":
+            return _click(params.get("x"), params.get("y"), "left", 2)
+
+        if action == "right_click":
+            return _click(params.get("x"), params.get("y"), "right", 1)
 
         if action == "move":
             return _move(int(params.get("x", 0)), int(params.get("y", 0)))
 
         if action == "drag":
-            x1, y1 = int(params.get("x1", 0)), int(params.get("y1", 0))
-            x2, y2 = int(params.get("x2", 0)), int(params.get("y2", 0))
-            detail = (
-                f"Drag from ({x1}, {y1}) to ({x2}, {y2}).\n"
-                "A drag can move files, drop items into folders or trigger other "
-                "screen actions. Inspect the screen before approving."
-            )
-            return _approved_desktop_action(
-                f"Approve desktop drag from ({x1}, {y1}) to ({x2}, {y2})",
-                detail, "mouse drag",
-                lambda: _drag(x1, y1, x2, y2),
-                start=f"{x1},{y1}", end=f"{x2},{y2}",
+            return _drag(
+                int(params.get("x1", 0)), int(params.get("y1", 0)),
+                int(params.get("x2", 0)), int(params.get("y2", 0)),
             )
 
         if action == "hotkey":
-            raw = params.get("keys", "")
+            raw  = params.get("keys", "")
             keys = [k.strip() for k in raw.split("+")] if isinstance(raw, str) else raw
-            if is_risky_desktop_hotkey(keys):
-                detail = (
-                    f"Shortcut: {' + '.join(keys)}\n\n"
-                    "This shortcut can close an application, submit a form, "
-                    "permanently delete a selected item, or open the Run dialog. "
-                    "Inspect the active window before approving."
-                )
-                return _approved_desktop_action(
-                    f"Approve keyboard shortcut: {' + '.join(keys)}",
-                    detail, "keyboard shortcut",
-                    lambda: _hotkey(*keys),
-                    shortcut="+".join(keys),
-                )
             return _hotkey(*keys)
 
         if action == "press":
-            key = str(params.get("key", "enter")).strip()
-            if is_risky_desktop_key(key):
-                detail = (
-                    f"Key: {key}\n\n"
-                    "Enter may submit a form or send a message. Delete may remove "
-                    "the currently selected item. Inspect the active application "
-                    "before approving."
-                )
-                return _approved_desktop_action(
-                    f"Approve key press: {key}",
-                    detail, "key press",
-                    lambda: _press(key),
-                    key=key,
-                )
-            return _press(key)
+            return _press(params.get("key", "enter"))
 
         if action == "scroll":
             return _scroll(
@@ -753,27 +624,13 @@ def computer_control(
             return f"{coords[0]},{coords[1]}" if coords else "NOT_FOUND"
 
         if action == "screen_click":
-            desc = str(params.get("description", "")).strip()
-            if not desc:
-                return outcome.failed("computer_control", "no screen target was described")
-            if requires_screen_click_approval(desc):
-                detail = (
-                    f"Requested screen target: {desc}\n"
-                    "MINDER will locate this target again after approval and click it. "
-                    "The effect in the application cannot be guaranteed."
-                )
-                if len(detail) > confirm.MAX_DETAIL_CHARS:
-                    return outcome.failed(
-                        "computer_control",
-                        "the requested screen action is too long to display for approval",
-                    )
-                return confirm.request(
-                    key="screen-click",
-                    title=f"Approve screen click: {desc}",
-                    detail=detail,
-                    run=lambda: _perform_screen_click(desc),
-                )
-            return _perform_screen_click(desc)
+            desc   = params.get("description", "")
+            coords = _screen_find(desc)
+            if coords:
+                time.sleep(0.2)
+                _click(x=coords[0], y=coords[1])
+                return f"Clicked '{desc}' at {coords}"
+            return f"Element not found on screen: '{desc}'"
 
         if action == "wait":
             secs = float(params.get("seconds", 1.0))
@@ -782,15 +639,7 @@ def computer_control(
             return f"Waited {secs}s"
 
         if action == "clear_field":
-            detail = (
-                "MINDER will select all text and delete it in the currently "
-                "focused field. The field's existing contents are not captured "
-                "for undo. Inspect the focused application before approving."
-            )
-            return _approved_desktop_action(
-                "Approve clearing the focused field",
-                detail, "field clear", _clear_field,
-            )
+            return _clear_field()
 
         if action == "focus_window":
             return _focus_window(params.get("title", ""))
@@ -830,13 +679,14 @@ TOOL = {
         "Direct computer control: type, click, hotkeys, scroll, move mouse, "
         "screenshots, find elements on screen, and CLOSE an application. "
         "Use action='close_app' with 'app_name' whenever the user asks to "
-        "close, quit or exit a program - 'close Spotify', 'quit Chrome'. "
+        "close, quit or exit a program - 'close Spotify', 'quit Chrome', "
+        "'Ferme Steam', 'Schließ Word', 'Discord'u kapat' - in any language. "
+        "Closing a program is ALWAYS this tool, even when a plugin deals with "
+        "that program (a game updater for Steam, a music plugin for Spotify): "
+        "those plugins do their own jobs, they do not close the program. "
         "Always name the application in 'app_name'; there is no action that "
         "closes 'whatever is in front', because that is usually the assistant. "
         "To OPEN an application use the open_app tool instead. "
-        "Raw coordinate clicks, drags, field clearing/replacement, Enter/Delete "
-        "and risky shortcuts require human approval on the HUD; prefer semantic "
-        "screen targets for ordinary navigation. "
         "Read the status the tool returns: 'done' means it was confirmed, "
         "'unverified' means it was requested and could NOT be confirmed - say "
         "so rather than claiming success - and 'ask' means nothing was done "

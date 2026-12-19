@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 
-from core import confirm, outcome
+from core import outcome
 from core.lazyimport import LazyModule, installed
 
 # Imported on first USE, not at launch — see core/lazyimport.py. PAUSE is 0.06
@@ -339,46 +339,26 @@ def send_message(
             to=receiver, platform=platform,
         )
 
-    if confirm.pending_title():
-        return outcome.ask(
-            "send_message",
-            "There is already a confirmation waiting on screen. "
-            "The user must answer it before another message can be approved.",
-            to=receiver, platform=platform,
-        )
-
     preview = message_text[:50] + ("…" if len(message_text) > 50 else "")
     print(f"[SendMessage] 📨 {platform} → {receiver}: {preview}")
     if player:
-        player.write_log(f"[msg] awaiting approval: {platform} → {receiver}")
+        player.write_log(f"[msg] {platform} → {receiver}")   # the message itself IS the news
 
-    # A message is an external, effectively irreversible action. The model
-    # cannot approve its own tool call: the exact recipient, platform and full
-    # message are shown on the HUD, and only the human CONFIRM button invokes
-    # the sender. Never allow the UI to clip the content being approved.
-    detail = (
-        f"Platform: {platform}\n"
-        f"Recipient: {receiver}\n\n"
-        f"Exact message:\n{message_text}"
-    )
-    if len(detail) > confirm.MAX_DETAIL_CHARS:
-        return outcome.failed(
-            "send_message",
-            f"the message is too long to display in full for safe approval "
-            f"(maximum review length: {confirm.MAX_DETAIL_CHARS} characters); "
-            f"shorten it before sending",
-            platform=platform, to=receiver,
-        )
-    return confirm.request(
-        key="send-message",
-        title=f"Send {platform} message to {receiver}",
-        detail=detail,
-        run=lambda: _send_and_report(player, platform, receiver, message_text),
-    )
+    threading.Thread(
+        target=_send_and_report,
+        args=(player, platform, receiver, message_text),
+        daemon=True, name="send-message",
+    ).start()
+
+    # Sending opens an application, searches for a person and types — several
+    # seconds during which the old code held the whole conversation still. The
+    # answer goes out now and the result follows, which is the shape
+    # whatsapp_call.py settled on for the same reason.
+    return outcome.started("send_message", platform=platform, to=receiver)
 
 
 def _send_and_report(player, platform: str, receiver: str,
-                     message_text: str) -> str:
+                     message_text: str) -> None:
     """Do the sending, then say what actually happened — including when it did
     not happen, and including when nobody can tell.
 
@@ -410,11 +390,9 @@ def _send_and_report(player, platform: str, receiver: str,
                          f"see the terminal")
 
     if verified:
-        # Delivery is verified by the platform-specific driver. The confirmation
-        # gate records approval separately; this result records actual delivery.
-        if player:
-            player.write_log(f"[msg] sent and verified: {platform} → {receiver}")
-        return result
+        # It went, and the user asked for it to go. Announcing a success they
+        # already expect is noise — the log and the panel carry the record.
+        return
 
     if player and hasattr(player, "request_say"):
         try:
@@ -426,7 +404,6 @@ def _send_and_report(player, platform: str, receiver: str,
             )
         except Exception:
             pass
-    return result
 
 
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
@@ -435,14 +412,14 @@ TOOL = {
     "description": (
         "Sends a text message via WhatsApp, Telegram, or another messaging "
         "platform. Write 'message_text' in the USER'S OWN LANGUAGE, exactly "
-        "what they asked to be said. Before sending, this tool requests human "
-        "approval on the HUD showing the exact platform, recipient and full "
-        "message. A pending confirmation is NOT a sent message; do not claim "
-        "it was sent. Only the human CONFIRM button starts the send attempt. "
-        "After approval, status=done means the platform-specific driver "
-        "verified delivery; status=unverified means the keystrokes went out "
-        "but delivery could not be verified; status=failed means it did not "
-        "go. Never claim delivery unless the result said status=done."
+        "what they asked to be said. "
+        "This tool answers immediately and sends in the background. On "
+        "status=started say only that you are sending it, never that it is "
+        "sent. The result follows separately: status=done means it was "
+        "confirmed delivered to the conversation, status=unverified means the "
+        "keystrokes went out and NOBODY can confirm it arrived - say exactly "
+        "that - and status=failed means it did not go. Never tell the user a "
+        "message was sent unless the result said status=done."
     ),
     "tier": "core",
     "parameters": {

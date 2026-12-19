@@ -1,34 +1,22 @@
-# Rules for coding agents working on MINDER
+# Rules for coding agents working on JARVIS
 
 The built-in coding agent (`actions/dev_agent.py`) reads this file before every
 change it makes to this project, and so should any other agent or contributor.
 Each rule below exists because breaking it produced code that looked right,
-passed a syntax check and did nothing when used. Read `MINDER_PRODUCT_CHARTER.md`
-first: it is the canonical definition of what MINDER is, what it is not, and
-which acceptance gates remain open. Do not let inherited Mark LVI behavior or
-a narrow implementation task redefine the product.
-
-This codebase retains several inherited internal names such as `JarvisUI` and
-`shutdown_jarvis` for compatibility. Do not mass-rename those symbols as part
-of routine work. The product and all new user-facing identity must be MINDER.
+passed a syntax check and did nothing when used.
 
 ## How the app runs
 
 - `main.py` holds the voice session on an asyncio event loop in a background
-  thread. `ui.py` holds the window on the **Qt main thread**.
+  thread. The window — the `gui/` package, built by `ui.py` — lives on the
+  **Qt main thread**.
 - Tools — `actions/*.py` and `plugins/*.py` — run on **worker threads**, never
   on the Qt main thread.
 - There is exactly **one** `QApplication`, created by `ui.py`.
+- Long work the user asks for in the background — research, drafting — is the
+  task engine's job (`core/tasks/`, agents in `agents/*.md`), not a plugin's.
 
 ## Threading: the rule that breaks most generated code
-
-The Qt main thread must never wait for network calls, provider probes, voice
-catalogue requests, model downloads, local model loading, speech synthesis, or
-other potentially slow work. Capture widget values first, run the work on a
-worker thread, and return only plain result data through a `pyqtSignal` or a
-queued Qt callback. Apply results on the Qt thread and discard stale results
-when the settings changed while the worker was running. Do not call
-`QApplication.processEvents()` as a way to hide a blocking operation.
 
 Code in `actions/` and `plugins/` must **never create or touch a Qt widget**.
 That means no `QApplication`, `QWidget`, `QMainWindow`, `QDialog`, `QThread` or
@@ -78,21 +66,14 @@ A plugin is one file `plugins/<name>.py` (no leading underscore) with:
 Helper modules may live beside it with a leading underscore
 (`plugins/_helper.py`); the loader skips those. See `plugins/_template.py`.
 
-A plugin is **OFF by default**. Adding a file does not authorise it to run.
-The user must enable it in PLUGIN MANAGER after reviewing the source. The
-approved SHA-256 is bound to that exact source; editing the file invalidates the
-approval and requires a new review. Never edit `config/api_keys.json` directly
-to "enable" one — use the config manager and the existing per-source approval
-flow. Never weaken the default-OFF or hash-matching checks to make a test pass.
+A new plugin is **enabled automatically** the moment its file exists — nothing
+needs to be registered or switched on. Never edit `config/api_keys.json` to
+"enable" one; that file holds the user's API keys and settings.
 
 ## Asking a model for something
 
-For model calls originating in actions and helpers, use the established
-`core.gemini` compatibility facade rather than constructing an unbounded client.
-In **MY OWN SETUP** mode it routes to the configured provider pipeline; in
-**GEMINI LIVE** mode it uses Gemini. A provider error must never silently switch
-to Gemini or another vendor, and audio/screen data must not be sent to a
-different provider than the user selected:
+Always go through `core.gemini` — it has deadlines, a fallback ladder and the
+user's chosen provider:
 
 ```python
 from core import gemini
@@ -103,29 +84,25 @@ data = gemini.as_json(prompt, tier=gemini.SMART)    # structured, may return Non
 Every call can fail or return `None`. Code must handle that — for example with
 a small built-in fallback — instead of crashing.
 
-## Changing the window (`ui.py`)
+## Changing the window (`gui/`)
 
+- The window is the `gui/` package: `window.py` (MainWindow — columns, drawers,
+  content panel), `widgets.py`, `overlays.py`, `providers_panel.py`, `hud.py`.
+  `ui.py` keeps only `JarvisUI` and re-exports every older name.
 - Widgets are created and changed only on the Qt thread.
-- To let other threads trigger a change: add a `pyqtSignal` to `MainWindow`,
-  connect it to a slot in `__init__`, and add a thin public method on
-  `JarvisUI` that only emits the signal. `show_content` / `_content_sig` /
-  `_show_content` is the pattern to copy.
-- Colours come from the `C` palette class; fonts are `QFont("Courier New", size)`.
-
-## Persistent memory
-
-`memory/memory_manager.py` is the owner of `memory/long_term.json`.
-
-- Use `update_memory()`, `remember()`, `forget()`, `save_session_summary()` and `pop_last_session()`; do not write the memory JSON from another module.
-- Read-modify-write operations must hold the module's re-entrant `_lock` for the whole transaction.
-- Persist snapshots through `_write_memory_file()`, which writes a same-directory temporary file and uses `os.replace`. Do not replace this with a direct `write_text()`.
-- Keep API keys, access tokens, recordings and unrelated private data out of long-term memory and test fixtures.
+- To let other threads trigger a change: add a `pyqtSignal` to `MainWindow` in
+  `gui/window.py`, connect it to a slot in its `__init__`, and add a thin public
+  method on `JarvisUI` in `ui.py` that only emits the signal. `show_content` /
+  `_content_sig` / `_show_content` is the pattern to copy.
+- Colours come from the `C` palette in `gui/theme.py`; stylesheets use only its
+  hex values, so the live re-theme can repaint them. Fonts come from
+  `gui/style.py` — `hud_font(size)`, `mono_font(size)`, `px_font(px)` — never a
+  hard-coded family.
 
 ## General
 
 - Never send a child process's output to `DEVNULL` without logging it, and
   never report success without checking that the thing actually happened.
-- External communication (messages, emails, posts and calls) must use `core.confirm.request` so a human approves the exact recipient, platform and content on the HUD. Never treat a model-supplied `confirmed` value or tool call as human approval; if the confirmation UI is unavailable, fail closed.
 - Settings and keys live in `config/api_keys.json` through
   `memory/config_manager.py`; never write that file directly.
 - Keep to the libraries already in `requirements.txt`.

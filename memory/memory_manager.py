@@ -1,12 +1,9 @@
 import json
 import re
-import unicodedata
 from datetime import datetime
-from threading import RLock
+from threading import Lock
 from pathlib import Path
-import os
 import sys
-import tempfile
 
 
 def get_base_dir() -> Path:
@@ -17,7 +14,7 @@ def get_base_dir() -> Path:
 
 BASE_DIR         = get_base_dir()
 MEMORY_PATH      = BASE_DIR / "memory" / "long_term.json"
-_lock            = RLock()
+_lock            = Lock()
 MAX_VALUE_LENGTH = 380
 
 # ── Why there are two very different numbers here ────────────────────────────
@@ -118,51 +115,17 @@ def _trim_to_limit(memory: dict) -> dict:
             pass
     return memory
 
-
-def _write_memory_file(memory: dict) -> None:
-    """Write a complete snapshot then atomically replace long_term.json.
-
-    A crash or full disk during a direct write_text() could leave truncated
-    JSON; the next load would then quietly return an empty memory. The temporary
-    file lives beside the destination so os.replace stays on one filesystem.
-    """
-    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(memory, indent=2, ensure_ascii=False)
-    fd = None
-    temp_path = None
-    try:
-        fd, temp_path = tempfile.mkstemp(
-            prefix=f".{MEMORY_PATH.name}.",
-            suffix=".tmp",
-            dir=str(MEMORY_PATH.parent),
-        )
-        stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
-        fd = None  # the stream now owns the descriptor
-        with stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_path, MEMORY_PATH)
-        temp_path = None
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if temp_path is not None:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
-
-
 def save_memory(memory: dict) -> None:
     if not isinstance(memory, dict):
         return
+    memory = _trim_to_limit(memory)
+    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _lock:
-        memory = _trim_to_limit(memory)
-        _write_memory_file(memory)
+        MEMORY_PATH.write_text(
+            json.dumps(memory, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
 
 def _truncate_value(val: str) -> str:
     if isinstance(val, str) and len(val) > MAX_VALUE_LENGTH:
@@ -196,14 +159,11 @@ def _recursive_update(target: dict, updates: dict) -> bool:
 def update_memory(memory_update: dict) -> dict:
     if not isinstance(memory_update, dict) or not memory_update:
         return load_memory()
-    # Lock the complete read-modify-write transaction. Locking only the
-    # individual read and write lets concurrent workers overwrite new facts.
-    with _lock:
-        memory = load_memory()
-        if _recursive_update(memory, memory_update):
-            save_memory(memory)
-            print(f"[Memory] 💾 Saved: {list(memory_update.keys())}")
-        return memory
+    memory = load_memory()
+    if _recursive_update(memory, memory_update):
+        save_memory(memory)
+        print(f"[Memory] 💾 Saved: {list(memory_update.keys())}")
+    return memory
 
 def _entry_value(entry) -> str:
     """Accept both the {'value': ..., 'updated': ...} shape and a bare string,
@@ -366,50 +326,23 @@ def format_memory_for_prompt(memory: dict | None) -> str:
 
 # ── Recall ────────────────────────────────────────────────────────────────────
 
-def _search_tokens(value: str) -> list[str]:
-    """Tokenise case- and accent-insensitively without matching inside words.
-
-    NFKD makes Spanish queries such as 'musica' find 'música'. Underscores are
-    treated as separators so memory keys use the same matching rules as prose.
-    """
-    text = unicodedata.normalize("NFKD", str(value or "").casefold())
-    text = "".join(char for char in text if not unicodedata.combining(char))
-    return re.findall(r"[^\W_]+", text, flags=re.UNICODE)
-
-
 def _score(query_words: list[str], cat: str, key: str, value: str) -> int:
-    """Cheap lexical relevance with whole-token and conservative prefix matches.
-
-    No embeddings, network, or model call: recall stays a local lookup and costs
-    only the model round trip needed to decide which fact to retrieve.
-    """
-    key_tokens = _search_tokens(_pretty(key))
-    value_tokens = _search_tokens(value)
-    cat_tokens = _search_tokens(cat)
-    score = 0
-
-    # Reward a multi-word phrase only when it occurs as consecutive tokens.
-    width = len(query_words)
-    if width > 1:
-        for haystack, weight in ((key_tokens, 12), (value_tokens, 8)):
-            if any(haystack[i:i + width] == query_words
-                   for i in range(len(haystack) - width + 1)):
-                score += weight
-
-    for word in query_words:
-        if not word:
+    """Cheap lexical relevance. No embeddings, no network, no model call - this
+    runs in well under a millisecond, which is the entire point: recall must
+    cost one model round trip, never two."""
+    hay_key = _pretty(key).lower()
+    hay_val = value.lower()
+    score   = 0
+    for w in query_words:
+        if not w:
             continue
-        if word in key_tokens:
+        if w == hay_key:
             score += 10
-        elif len(word) >= 4 and any(token.startswith(word) for token in key_tokens):
-            score += 5
-
-        if word in value_tokens:
-            score += 4
-        elif len(word) >= 4 and any(token.startswith(word) for token in value_tokens):
-            score += 2
-
-        if word in cat_tokens:
+        elif w in hay_key:
+            score += 6
+        if w in hay_val:
+            score += 3
+        if w in cat:
             score += 1
     return score
 
@@ -417,18 +350,10 @@ def _score(query_words: list[str], cat: str, key: str, value: str) -> int:
 def search_memory(query: str, limit: int = 8) -> str:
     """Find stored facts matching `query`. Backs the recall_memory tool.
 
-    Matching ignores accents and case, respects word boundaries, and supports
-    conservative prefixes for inflected words. An empty query returns a capped
-    overview, as requested by the assistant when asked what it remembers.
-    """
+    An empty query is treated as "show me everything you know", capped - the
+    model asks that when the user says "what do you remember about me?"."""
     memory = load_memory()
-    query_text = str(query or "").strip()
-    words = _search_tokens(query_text)
-
-    try:
-        result_limit = max(1, min(int(limit), 50))
-    except (TypeError, ValueError, OverflowError):
-        result_limit = 8
+    words  = [w for w in re.split(r"[^\w]+", (query or "").lower()) if len(w) > 1]
 
     rows: list[tuple[int, str, str, str]] = []
     for cat, items in memory.items():
@@ -438,24 +363,22 @@ def search_memory(query: str, limit: int = 8) -> str:
             val = _entry_value(entry)
             if not val:
                 continue
-            score = _score(words, cat, key, val) if words else 1
-            if score > 0:
-                rows.append((score, cat, key, val))
+            s = _score(words, cat, key, val) if words else 1
+            if s > 0:
+                rows.append((s, cat, key, val))
 
     if not rows:
-        return (f"Nothing stored about '{query_text}'." if query_text
+        return (f"Nothing stored about '{query}'." if query
                 else "I have not stored anything about this person yet.")
 
-    rows.sort(key=lambda row: (-row[0], row[2].casefold()))
-    lines = [
-        f"{cat}/{_pretty(key)}: {val}"
-        for _score_value, cat, key, val in rows[:result_limit]
-    ]
-    head = (f"Stored facts matching '{query_text}':" if query_text
-            else "Everything currently stored:")
-    more = (f"\n(+{len(rows) - len(lines)} more — search with a narrower keyword)"
-            if len(rows) > len(lines) else "")
+    rows.sort(key=lambda r: (-r[0], r[2]))
+    lines = [f"{cat}/{_pretty(key)}: {val}" for _s, cat, key, val in rows[:max(1, limit)]]
+    head  = (f"Stored facts matching '{query}':" if query
+             else "Everything currently stored:")
+    more  = (f"\n(+{len(rows) - len(lines)} more — search with a narrower keyword)"
+             if len(rows) > len(lines) else "")
     return head + "\n" + "\n".join(lines) + more
+
 
 def all_entries_for_ui() -> list[dict]:
     """Flat list for the memory panel: what JARVIS knows, and when it learned it.
@@ -487,15 +410,14 @@ def remember(key: str, value: str, category: str = "notes") -> str:
 
 
 def forget(key: str, category: str = "notes") -> str:
-    with _lock:
-        memory = load_memory()
-        cat = memory.get(category, {})
-        if key in cat:
-            del cat[key]
-            memory[category] = cat
-            save_memory(memory)
-            return f"Forgotten: {category}/{key}"
-        return f"Not found: {category}/{key}"
+    memory = load_memory()
+    cat    = memory.get(category, {})
+    if key in cat:
+        del cat[key]
+        memory[category] = cat
+        save_memory(memory)
+        return f"Forgotten: {category}/{key}"
+    return f"Not found: {category}/{key}"
 
 
 forget_memory = forget
@@ -507,99 +429,29 @@ _SESSION_MAX = 3   # safety cap — in practice 0-1 entries after pop
 
 
 def save_session_summary(summary: str, language: str = "") -> None:
-    """Append a session summary without racing with other memory updates."""
+    """Append a 1-2 sentence session summary to long_term.json['sessions']."""
     summary = (summary or "").strip()
     if not summary:
         return
+    memory   = load_memory()
+    sessions = memory.get("sessions", [])
+    if not isinstance(sessions, list):
+        sessions = []
+    entry: dict = {
+        "date":    datetime.now().strftime("%Y-%m-%d"),
+        "summary": summary[:280],
+    }
+    if language:
+        entry["language"] = language
+    sessions.append(entry)
+    memory["sessions"] = sessions[-_SESSION_MAX:]
     with _lock:
-        memory = load_memory()
-        sessions = memory.get("sessions", [])
-        if not isinstance(sessions, list):
-            sessions = []
-        entry: dict = {
-            "date": datetime.now().strftime("%Y-%m-%d"),
-            "summary": summary[:280],
-        }
-        if language:
-            entry["language"] = language
-        sessions.append(entry)
-        memory["sessions"] = sessions[-_SESSION_MAX:]
-        _write_memory_file(memory)
+        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        MEMORY_PATH.write_text(
+            json.dumps(memory, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
     print(f"[Memory] 📝 Session saved ({entry['date']}): {summary[:60]}…")
-
-def chunk_session_log(entries: list[str] | tuple[str, ...],
-                      max_entries: int = 40) -> list[list[str]]:
-    """Split a captured session log into ordered, non-overlapping batches.
-
-    Every entry appears exactly once. This lets the summarizer process long
-    sessions without silently omitting the older turns beyond its per-request
-    context budget.
-    """
-    if not isinstance(entries, (list, tuple)) or not entries:
-        return []
-    try:
-        size = max(1, min(int(max_entries), 100))
-    except (TypeError, ValueError, OverflowError):
-        size = 40
-    return [
-        list(entries[index:index + size])
-        for index in range(0, len(entries), size)
-    ]
-
-
-def consume_saved_session_entries(session_log: list[str],
-                                 saved_snapshot: list[str] | tuple[str, ...]) -> bool:
-    """Remove only the exact prefix that has already been persisted.
-
-    Session turns can be appended while a provider is generating a summary.
-    Comparing and deleting the captured prefix preserves those newer turns.
-    A mismatched prefix is left untouched rather than risking data loss.
-    """
-    if not isinstance(session_log, list):
-        return False
-    try:
-        snapshot = list(saved_snapshot)
-    except TypeError:
-        return False
-    if not snapshot or len(session_log) < len(snapshot):
-        return False
-    if session_log[:len(snapshot)] != snapshot:
-        return False
-    del session_log[:len(snapshot)]
-    return True
-
-
-def peek_last_session() -> dict | None:
-    """Read the newest session summary without consuming it."""
-    with _lock:
-        memory = load_memory()
-        sessions = memory.get("sessions", [])
-        if not isinstance(sessions, list) or not sessions:
-            return None
-        entry = sessions[-1]
-        return dict(entry) if isinstance(entry, dict) else None
-
-
-def consume_last_session(expected_entry: dict) -> bool:
-    """Consume the exact summary previously shown in a completed briefing.
-
-    Search from newest to oldest so a concurrently appended newer summary is
-    preserved. If the expected entry is no longer present, leave memory alone.
-    """
-    if not isinstance(expected_entry, dict):
-        return False
-    with _lock:
-        memory = load_memory()
-        sessions = memory.get("sessions", [])
-        if not isinstance(sessions, list) or not sessions:
-            return False
-        for index in range(len(sessions) - 1, -1, -1):
-            if sessions[index] == expected_entry:
-                del sessions[index]
-                memory["sessions"] = sessions
-                _write_memory_file(memory)
-                return True
-        return False
 
 
 def pop_last_session() -> dict | None:
@@ -617,7 +469,10 @@ def pop_last_session() -> dict | None:
                 return None
             entry = sessions.pop()          # remove the last entry
             memory["sessions"] = sessions
-            _write_memory_file(memory)
+            MEMORY_PATH.write_text(
+                json.dumps(memory, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
             return entry
         except Exception as e:
             print(f"[Memory] ⚠️ pop_last_session error: {e}")

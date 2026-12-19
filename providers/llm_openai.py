@@ -29,10 +29,7 @@ WHAT IS DELIBERATELY NOT HERE
 """
 from __future__ import annotations
 
-import ipaddress
 import json
-import threading
-from urllib.parse import urlsplit
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
@@ -49,69 +46,20 @@ from .base import DEFAULT_CAPS, Field, FunctionCall
 # order it the other way, which is exactly why it gets shipped broken — it works
 # on the developer's machine.
 PRESETS: dict[str, str] = {
-    "Ollama": "http://127.0.0.1:11434/v1",
-    "LM Studio": "http://127.0.0.1:1234/v1",
-    "llama.cpp": "http://127.0.0.1:8080/v1",
-    "vLLM": "http://127.0.0.1:8000/v1",
-    "Jan": "http://127.0.0.1:1337/v1",
-    "OpenAI API": "https://api.openai.com/v1",
-    "OpenRouter": "https://openrouter.ai/api/v1",
-    "Groq": "https://api.groq.com/openai/v1",
-    "xAI (Grok)": "https://api.x.ai/v1",
-    "DeepSeek": "https://api.deepseek.com/v1",
-    "Mistral": "https://api.mistral.ai/v1",
-    "Mistral Codestral": "https://codestral.mistral.ai/v1",
-    "NVIDIA NIM": "https://integrate.api.nvidia.com/v1",
-    "ClinePass": "https://api.cline.bot/api/v1",
-    "Alibaba Cloud": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-    "QwenCloud Token Plan": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
-    "QwenCloud Coding Plan": "https://coding-intl.dashscope.aliyuncs.com/v1",
-    "Together AI": "https://api.together.ai/v1",
-    "DeepInfra": "https://api.deepinfra.com/v1/openai",
-    "SiliconFlow": "https://api.siliconflow.com/v1",
-    "Nebius Token Factory": "https://api.tokenfactory.nebius.com/v1",
-    "Chutes": "https://llm.chutes.ai/v1",
-    "Featherless AI": "https://api.featherless.ai/v1",
-    "Agnes AI": "https://apihub.agnes-ai.com/v1",
-    "ZenMux": "https://zenmux.ai/api/v1",
-    "W&B Inference": "https://api.inference.wandb.ai/v1",
-    "OpenCode Zen": "https://opencode.ai/zen/v1",
-    "OpenCode Go": "https://opencode.ai/zen/go/v1",
-    "Vercel AI Gateway": "https://ai-gateway.vercel.sh/v1",
-    "Hugging Face Inference": "https://router.huggingface.co/v1",
-    "Cohere": "https://api.cohere.ai/compatibility/v1",
-    "Wafer": "https://pass.wafer.ai/v1",
-    "Kimi API": "https://api.moonshot.ai/v1",
-    "Kimi Code": "https://api.kimi.com/coding/v1",
-    "Kilo.ai": "https://api.kilo.ai/api/gateway",
-    "MiniMax": "https://api.minimax.io/v1",
-    "Cerebras": "https://api.cerebras.ai/v1",
-    "SambaNova": "https://api.sambanova.ai/v1",
-    "Fireworks AI": "https://api.fireworks.ai/inference/v1",
-    "Novita AI": "https://api.novita.ai/openai/v1",
-    "Z.ai Coding Plan": "https://api.z.ai/api/coding/paas/v4",
-    "Z.ai API": "https://api.z.ai/api/paas/v4",
-    "TokenRouter": "https://api.tokenrouter.com/v1",
-    "NaraRoute": "https://router.bynara.id/v1",
-    "Poolside AI": "https://inference.poolside.ai/v1",
-    "LLM7.io": "https://api.llm7.io/v1",
-    "Scaleway": "https://api.scaleway.ai/v1",
-    "Lightning AI": "https://lightning.ai/api/v1",
-    "Experiential Labs": "https://api.experientiallabs.ai/v1",
-    "Cheaper Inference": "https://api.cheaperinference.com/v1",
-    "OrcaRouter": "https://api.orcarouter.ai/v1",
-    "Atlas Cloud": "https://api.atlascloud.ai/v1",
-    "xKiro": "https://api.xkiro.com/v1",
-    "Opper": "https://api.opper.ai/v3/compat",
-    "Ollama Cloud": "https://ollama.com/v1",
-    "OpenAI / ChatGPT": "https://chatgpt.com/backend-api/codex",
-    "GitHub Copilot": "https://api.githubcopilot.com",
-    "Azure OpenAI": "",
-    "Google AI Studio (Gemini)": "https://generativelanguage.googleapis.com/v1beta/openai/",
-    "Google Vertex AI": "https://aiplatform.googleapis.com",
-    "Amazon Bedrock": "https://bedrock-mantle.us-east-1.api.aws/v1",
-    "Cloudflare Workers AI": "https://api.cloudflare.com/client/v4",
-    "Something else": "",
+    "Ollama":               "http://127.0.0.1:11434/v1",
+    "LM Studio":            "http://127.0.0.1:1234/v1",
+    "llama.cpp server":     "http://127.0.0.1:8080/v1",
+    "vLLM":                 "http://127.0.0.1:8000/v1",
+    "Jan":                  "http://127.0.0.1:1337/v1",
+    "OpenAI":               "https://api.openai.com/v1",
+    "Groq":                 "https://api.groq.com/openai/v1",
+    "DeepSeek":             "https://api.deepseek.com/v1",
+    "Mistral":              "https://api.mistral.ai/v1",
+    "xAI":                  "https://api.x.ai/v1",
+    "OpenRouter":           "https://openrouter.ai/api/v1",
+    "Together":             "https://api.together.xyz/v1",
+    "Cerebras":             "https://api.cerebras.ai/v1",
+    "MiniMax":              "https://api.minimax.io/v1",
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -160,121 +108,53 @@ _LOCAL = {"model": "", **_LOCAL_BUDGET}
 _CLOUD = {"model": "", "max_tools": "", "max_tool_chars": ""}
 
 CATALOG = (
-    {"id": "ollama", "label": "Ollama", "note": "on this computer · local model server", "local": True, "values": {"base_url": PRESETS["Ollama"], **_LOCAL}},
-    {"id": "lmstudio", "label": "LM Studio", "note": "on this computer · local model server", "local": True, "values": {"base_url": PRESETS["LM Studio"], **_LOCAL}},
-    {"id": "llamacpp", "label": "llama.cpp", "note": "on this computer · local model server", "local": True, "values": {"base_url": PRESETS["llama.cpp"], **_LOCAL}},
-    {"id": "vllm", "label": "vLLM", "note": "local or self-hosted · OpenAI-compatible", "local": True, "values": {"base_url": PRESETS["vLLM"], **_LOCAL}},
-    {"id": "jan", "label": "Jan", "note": "on this computer · local model server", "local": True, "values": {"base_url": PRESETS["Jan"], **_LOCAL}},
-    {"id": "openai_api", "label": "OpenAI API", "note": "API key · separately billed API", "local": False, "values": {"base_url": PRESETS["OpenAI API"], **_CLOUD}},
-    {"id": "openrouter", "label": "OpenRouter", "note": "API key · model aggregator; model pricing varies", "local": False, "values": {"base_url": PRESETS["OpenRouter"], **_CLOUD}},
-    {"id": "groq", "label": "Groq", "note": "API key · fast inference; account limits apply", "local": False, "values": {"base_url": PRESETS["Groq"], **_CLOUD}},
-    {"id": "xai", "label": "xAI (Grok)", "note": "API key · xAI API", "local": False, "values": {"base_url": PRESETS["xAI (Grok)"], **_CLOUD}},
-    {"id": "deepseek", "label": "DeepSeek", "note": "API key · DeepSeek API", "local": False, "values": {"base_url": PRESETS["DeepSeek"], **_CLOUD}},
-    {"id": "mistral", "label": "Mistral", "note": "API key · La Plateforme", "local": False, "values": {"base_url": PRESETS["Mistral"], **_CLOUD}},
-    {"id": "mistral_codestral", "label": "Mistral Codestral", "note": "API key · separate Codestral key", "local": False, "values": {"base_url": PRESETS["Mistral Codestral"], **_CLOUD}},
-    {"id": "nvidia_nim", "label": "NVIDIA NIM", "note": "API key · NVIDIA-hosted inference", "local": False, "values": {"base_url": PRESETS["NVIDIA NIM"], **_CLOUD}},
-    {"id": "cline_pass", "label": "ClinePass", "note": "API key · Cline provider", "local": False, "values": {"base_url": PRESETS["ClinePass"], **_CLOUD}},
-    {"id": "alibaba_cloud", "label": "Alibaba Cloud", "note": "API key · Model Studio", "local": False, "values": {"base_url": PRESETS["Alibaba Cloud"], **_CLOUD}},
-    {"id": "qwencloud", "label": "QwenCloud Token Plan", "note": "API key · Token Plan credentials", "local": False, "values": {"base_url": PRESETS["QwenCloud Token Plan"], **_CLOUD}},
-    {"id": "qwencloud_coding", "label": "QwenCloud Coding Plan", "note": "API key · Coding Plan credentials", "local": False, "values": {"base_url": PRESETS["QwenCloud Coding Plan"], **_CLOUD}},
-    {"id": "together", "label": "Together AI", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Together AI"], **_CLOUD}},
-    {"id": "deepinfra", "label": "DeepInfra", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["DeepInfra"], **_CLOUD}},
-    {"id": "siliconflow", "label": "SiliconFlow", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["SiliconFlow"], **_CLOUD}},
-    {"id": "nebius", "label": "Nebius Token Factory", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Nebius Token Factory"], **_CLOUD}},
-    {"id": "chutes", "label": "Chutes", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Chutes"], **_CLOUD}},
-    {"id": "featherless", "label": "Featherless AI", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Featherless AI"], **_CLOUD}},
-    {"id": "agnes", "label": "Agnes AI", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Agnes AI"], **_CLOUD}},
-    {"id": "zenmux", "label": "ZenMux", "note": "API key · model gateway", "local": False, "values": {"base_url": PRESETS["ZenMux"], **_CLOUD}},
-    {"id": "wandb", "label": "W&B Inference", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["W&B Inference"], **_CLOUD}},
-    {"id": "opencode_zen", "label": "OpenCode Zen", "note": "API key · OpenCode provider", "local": False, "values": {"base_url": PRESETS["OpenCode Zen"], **_CLOUD}},
-    {"id": "opencode_go", "label": "OpenCode Go", "note": "API key · OpenCode provider", "local": False, "values": {"base_url": PRESETS["OpenCode Go"], **_CLOUD}},
-    {"id": "vercel", "label": "Vercel AI Gateway", "note": "API key · model gateway", "local": False, "values": {"base_url": PRESETS["Vercel AI Gateway"], **_CLOUD}},
-    {"id": "huggingface", "label": "Hugging Face Inference", "note": "API key · Inference Providers", "local": False, "values": {"base_url": PRESETS["Hugging Face Inference"], **_CLOUD}},
-    {"id": "cohere", "label": "Cohere", "note": "API key · compatibility endpoint", "local": False, "values": {"base_url": PRESETS["Cohere"], **_CLOUD}},
-    {"id": "wafer", "label": "Wafer", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Wafer"], **_CLOUD}},
-    {"id": "kimi", "label": "Kimi API", "note": "API key · API credits", "local": False, "values": {"base_url": PRESETS["Kimi API"], **_CLOUD}},
-    {"id": "kimi_code", "label": "Kimi Code", "note": "API key · Coding Plan credentials", "local": False, "values": {"base_url": PRESETS["Kimi Code"], **_CLOUD}},
-    {"id": "kilo", "label": "Kilo.ai", "note": "API key · model gateway", "local": False, "values": {"base_url": PRESETS["Kilo.ai"], **_CLOUD}},
-    {"id": "minimax", "label": "MiniMax", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["MiniMax"], **_CLOUD}},
-    {"id": "cerebras", "label": "Cerebras", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Cerebras"], **_CLOUD}},
-    {"id": "sambanova", "label": "SambaNova", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["SambaNova"], **_CLOUD}},
-    {"id": "fireworks", "label": "Fireworks AI", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Fireworks AI"], **_CLOUD}},
-    {"id": "novita", "label": "Novita AI", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Novita AI"], **_CLOUD}},
-    {"id": "zai", "label": "Z.ai Coding Plan", "note": "API key · Coding Plan credentials", "local": False, "values": {"base_url": PRESETS["Z.ai Coding Plan"], **_CLOUD}},
-    {"id": "zai_api", "label": "Z.ai API", "note": "API key · pay-as-you-go API", "local": False, "values": {"base_url": PRESETS["Z.ai API"], **_CLOUD}},
-    {"id": "tokenrouter", "label": "TokenRouter", "note": "API key · model gateway", "local": False, "values": {"base_url": PRESETS["TokenRouter"], **_CLOUD}},
-    {"id": "nararoute", "label": "NaraRoute", "note": "API key · model gateway", "local": False, "values": {"base_url": PRESETS["NaraRoute"], **_CLOUD}},
-    {"id": "poolside", "label": "Poolside AI", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Poolside AI"], **_CLOUD}},
-    {"id": "llm7", "label": "LLM7.io", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["LLM7.io"], **_CLOUD}},
-    {"id": "scaleway", "label": "Scaleway", "note": "API key · Generative APIs", "local": False, "values": {"base_url": PRESETS["Scaleway"], **_CLOUD}},
-    {"id": "lightning", "label": "Lightning AI", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Lightning AI"], **_CLOUD}},
-    {"id": "experiential", "label": "Experiential Labs", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Experiential Labs"], **_CLOUD}},
-    {"id": "cheaperinference", "label": "Cheaper Inference", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Cheaper Inference"], **_CLOUD}},
-    {"id": "orcarouter", "label": "OrcaRouter", "note": "API key · model gateway", "local": False, "values": {"base_url": PRESETS["OrcaRouter"], **_CLOUD}},
-    {"id": "atlascloud", "label": "Atlas Cloud", "note": "API key · model gateway", "local": False, "values": {"base_url": PRESETS["Atlas Cloud"], **_CLOUD}},
-    {"id": "xkiro", "label": "xKiro", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["xKiro"], **_CLOUD}},
-    {"id": "opper", "label": "Opper", "note": "API key · hosted inference", "local": False, "values": {"base_url": PRESETS["Opper"], **_CLOUD}},
-    {"id": "ollama_cloud", "label": "Ollama Cloud", "note": "API key · hosted model service", "local": False, "values": {"base_url": PRESETS["Ollama Cloud"], **_CLOUD}},
-    {"id": "openai_chatgpt_oauth", "label": "OpenAI / ChatGPT (OAuth)",
-     "note": "OAuth adapter pending · not the OpenAI API key service", "local": False,
-     "enabled": False, "auth_mode": "oauth",
-     "values": {"base_url": PRESETS["OpenAI / ChatGPT"]}},
-    {"id": "github_copilot_oauth", "label": "GitHub Copilot (OAuth)",
-     "note": "OAuth adapter pending · GitHub Copilot CLI sign-in is not yet connected", "local": False,
-     "enabled": False, "auth_mode": "oauth",
-     "values": {"base_url": PRESETS["GitHub Copilot"]}},
-    {"id": "azure_openai", "label": "Azure OpenAI",
-     "note": "deployment and endpoint adapter pending", "local": False,
-     "enabled": False, "auth_mode": "api_key",
-     "values": {"base_url": PRESETS["Azure OpenAI"]}},
-    {"id": "gemini", "label": "Google AI Studio (Gemini)",
-     "note": "API key · OpenAI-compatible Gemini API · optional, not Gemini Live",
-     "local": False,
-     "values": {"base_url": PRESETS["Google AI Studio (Gemini)"], **_CLOUD}},
-    {"id": "vertex", "label": "Google Vertex AI",
-     "note": "Google ADC OAuth adapter pending", "local": False,
-     "enabled": False, "auth_mode": "oauth",
-     "values": {"base_url": PRESETS["Google Vertex AI"]}},
-    {"id": "bedrock", "label": "Amazon Bedrock",
-     "note": "AWS authentication and region adapter pending", "local": False,
-     "enabled": False, "auth_mode": "special",
-     "values": {"base_url": PRESETS["Amazon Bedrock"]}},
-    {"id": "cloudflare", "label": "Cloudflare Workers AI",
-     "note": "account-scoped endpoint and token adapter pending", "local": False,
-     "enabled": False, "auth_mode": "api_key",
-     "values": {"base_url": PRESETS["Cloudflare Workers AI"]}},
-    {"id": "custom", "label": "Something else",
-     "note": "custom OpenAI-compatible endpoint", "local": None, "values": {}},
+    {"id": "ollama",     "label": "Ollama",
+     "note": "on this computer · free", "local": True,
+     "values": {"base_url": PRESETS["Ollama"], **_LOCAL}},
+    {"id": "lmstudio",   "label": "LM Studio",
+     "note": "on this computer · free", "local": True,
+     "values": {"base_url": PRESETS["LM Studio"], **_LOCAL}},
+    {"id": "llamacpp",   "label": "llama.cpp",
+     "note": "on this computer · free", "local": True,
+     "values": {"base_url": PRESETS["llama.cpp server"], **_LOCAL}},
+    {"id": "vllm",       "label": "vLLM",
+     "note": "on this computer · free", "local": True,
+     "values": {"base_url": PRESETS["vLLM"], **_LOCAL}},
+    {"id": "jan",        "label": "Jan",
+     "note": "on this computer · free", "local": True,
+     "values": {"base_url": PRESETS["Jan"], **_LOCAL}},
+    {"id": "minimax",    "label": "MiniMax",
+     "note": "cloud · needs a key", "local": False,
+     "values": {"base_url": PRESETS["MiniMax"], **_CLOUD,
+                "model": "MiniMax-M3.1-Flash"}},
+    {"id": "groq",       "label": "Groq",
+     "note": "cloud · very fast · free tier", "local": False,
+     "values": {"base_url": PRESETS["Groq"], **_CLOUD}},
+    {"id": "openai",     "label": "OpenAI",
+     "note": "cloud · needs a key", "local": False,
+     "values": {"base_url": PRESETS["OpenAI"], **_CLOUD}},
+    {"id": "deepseek",   "label": "DeepSeek",
+     "note": "cloud · needs a key", "local": False,
+     "values": {"base_url": PRESETS["DeepSeek"], **_CLOUD}},
+    {"id": "mistral",    "label": "Mistral",
+     "note": "cloud · needs a key", "local": False,
+     "values": {"base_url": PRESETS["Mistral"], **_CLOUD}},
+    {"id": "xai",        "label": "xAI (Grok)",
+     "note": "cloud · needs a key", "local": False,
+     "values": {"base_url": PRESETS["xAI"], **_CLOUD}},
+    {"id": "openrouter", "label": "OpenRouter",
+     "note": "cloud · many models behind one key", "local": False,
+     "values": {"base_url": PRESETS["OpenRouter"], **_CLOUD}},
+    {"id": "together",   "label": "Together",
+     "note": "cloud · needs a key", "local": False,
+     "values": {"base_url": PRESETS["Together"], **_CLOUD}},
+    {"id": "cerebras",   "label": "Cerebras",
+     "note": "cloud · needs a key", "local": False,
+     "values": {"base_url": PRESETS["Cerebras"], **_CLOUD}},
+    {"id": "custom",     "label": "Something else",
+     "note": "type the address yourself", "local": None,
+     "values": {}},
 )
-
-
-
-def _is_free_model(row: dict) -> bool:
-    pricing = row.get("pricing") or {}
-    if isinstance(pricing, dict):
-        try:
-            return float(pricing.get("prompt")) == 0.0 and float(pricing.get("completion")) == 0.0
-        except (TypeError, ValueError):
-            pass
-    return str(row.get("id") or "").casefold().endswith(":free")
-
-
-def _choose_openrouter_free_model(rows: list[dict]) -> str:
-    free = [row for row in rows if _is_free_model(row)]
-    if not free:
-        raise RuntimeError("OpenRouter returned no confirmed free models. Choose a model manually.")
-
-    def rank(row: dict) -> tuple[int, int, str]:
-        params = set(row.get("supported_parameters") or ())
-        tool_support = int(bool({"tools", "tool_choice"} & params))
-        try:
-            context = int(row.get("context_length") or 0)
-        except (TypeError, ValueError):
-            context = 0
-        return tool_support, context, str(row.get("id") or "").casefold()
-
-    capable = [row for row in free if {"tools", "tool_choice"} & set(row.get("supported_parameters") or ())]
-    return str(max(capable or free, key=rank).get("id") or "")
 
 
 def _normalise(url: str) -> str:
@@ -341,48 +221,8 @@ def _is_own_hardware(url: str) -> bool:
 
 
 def _is_loopback(url: str) -> bool:
-    try:
-        host = (urlsplit(url).hostname or "").strip().lower()
-    except ValueError:
-        return False
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def _validate_transport(url: str, api_key: str = "") -> None:
-    """Reject malformed endpoints and never send a bearer key over remote HTTP.
-
-    Plain HTTP remains available for local model servers on loopback. A private
-    LAN endpoint without a key is still allowed for self-hosted deployments,
-    but it must use HTTPS before MINDER sends an Authorization credential.
-    """
-    if not url:
-        return
-    try:
-        parsed = urlsplit(url)
-        host = parsed.hostname
-        # Accessing .port validates malformed/out-of-range port numbers.
-        _port = parsed.port
-    except ValueError as exc:
-        raise ValueError(f"Invalid provider address: {exc}") from None
-
-    if parsed.scheme.lower() not in ("http", "https") or not host:
-        raise ValueError("Provider address must be a valid HTTP or HTTPS URL.")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError(
-            "Do not put credentials in the provider URL; use the API key field.")
-    if parsed.query or parsed.fragment:
-        raise ValueError(
-            "Provider addresses cannot contain query strings or fragments.")
-
-    if api_key and parsed.scheme.lower() == "http" and not _is_loopback(url):
-        raise ValueError(
-            "Refusing to send an API key over plain HTTP to a remote endpoint. "
-            "Use HTTPS, or a loopback address for a local model server.")
+    host = url.partition("://")[2].partition("/")[0].partition(":")[0].lower()
+    return host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -502,19 +342,12 @@ class OpenAICompatLLM:
     """Speaks to anything that serves /v1/chat/completions."""
 
     def __init__(self, cfg: dict):
-        self.base = _normalise(cfg.get("base_url") or "")
-        self.key = (cfg.get("api_key") or "").strip()
-        # Refuse unsafe transport before importing or initialising the HTTP
-        # client. This keeps validation usable in minimal diagnostics/tests.
-        _validate_transport(self.base, self.key)
-
         import httpx  # inside the factory path — never at module scope
 
         self._httpx = httpx
+        self.base = _normalise(cfg.get("base_url") or "")
         self.model = (cfg.get("model") or "").strip()
-        self._auto_model = self.model.casefold() in {"auto", "auto-free", "auto_free"}
-        self._resolved_auto_model = ""
-        self._auto_model_lock = threading.Lock()
+        self.key = (cfg.get("api_key") or "").strip()
         self.timeout = float(cfg.get("timeout") or 60.0)
 
         # A budget on a model running on your own hardware, unless the user
@@ -569,8 +402,7 @@ class OpenAICompatLLM:
 
     def _body(self, messages: list[dict], tools: list[dict] | None,
               stream: bool, temperature: float | None) -> dict:
-        model = self._resolve_model() if self._auto_model else self.model
-        body: dict[str, Any] = {"model": model, "messages": messages,
+        body: dict[str, Any] = {"model": self.model, "messages": messages,
                                 "stream": stream}
         if tools and self.caps["tools"]:
             body["tools"] = tools
@@ -671,77 +503,16 @@ class OpenAICompatLLM:
                 yield {"tool_calls": calls}
 
     # -- for the settings panel ---------------------------------------------
-    def _model_rows(self, timeout: float = 8.0) -> list[dict]:
-        """Fetch the endpoint's model records without throwing away metadata."""
+    def models(self, timeout: float = 8.0) -> list[str]:
+        """What this endpoint offers, so the panel can present a list instead of
+        asking someone to type a model name exactly right."""
         with self._httpx.Client(timeout=timeout,
                                 trust_env=self._trust_env) as cl:
             r = cl.get(f"{self.base}/models", headers=self._headers())
             r.raise_for_status()
             data = r.json()
         rows = data.get("data") if isinstance(data, dict) else data
-        return [row for row in (rows or [])
-                if isinstance(row, dict) and row.get("id")]
-
-    def _resolve_model(self) -> str:
-        host = self.base.partition("://")[2].partition("/")[0].split(":")[0].lower()
-        if host != "openrouter.ai":
-            raise RuntimeError("Auto selection is supported for OpenRouter only.")
-        if self._resolved_auto_model:
-            return self._resolved_auto_model
-        with self._auto_model_lock:
-            if not self._resolved_auto_model:
-                self._resolved_auto_model = _choose_openrouter_free_model(self._model_rows(timeout=12.0))
-        return self._resolved_auto_model
-
-    def models(self, timeout: float = 8.0) -> list[str]:
-        """What this endpoint offers, as stable model identifiers."""
-        return sorted({str(row["id"]) for row in self._model_rows(timeout)})
-
-    def model_options(self, timeout: float = 8.0) -> list[tuple[str, str]]:
-        """Return (model_id, display_label) pairs for the settings dropdown.
-
-        xKiro's public model catalogue includes models outside a user's free
-        allowance. Its access_tier field is the important distinction: a model's
-        presence in /models does not grant free access. Keep paid choices visible,
-        but label the tier before a user can select one.
-        """
-        rows = self._model_rows(timeout)
-        host = self.base.partition("://")[2].partition("/")[0].lower()
-        is_xkiro = host == "api.xkiro.com"
-        is_openrouter = host == "openrouter.ai"
-        options = [("auto", "Auto — best available FREE model")] if is_openrouter else []
-        for row in rows:
-            model_id = str(row["id"])
-            if is_openrouter:
-                label = model_id + (" · FREE" if _is_free_model(row) else "")
-            elif is_xkiro:
-                display = str(row.get("display_name") or model_id)
-                tier = str(row.get("access_tier") or "unknown").strip().upper()
-                label_parts = [display, tier]
-                caps = row.get("capabilities") or {}
-                if isinstance(caps, dict):
-                    if caps.get("tools"):
-                        label_parts.append("TOOLS")
-                    if caps.get("vision"):
-                        label_parts.append("VISION")
-                    if caps.get("reasoning"):
-                        label_parts.append("REASONING")
-                try:
-                    context = int(row.get("context_length") or 0)
-                except (TypeError, ValueError):
-                    context = 0
-                if context >= 1_000_000:
-                    size = f"{context / 1_000_000:.2f}".rstrip("0").rstrip(".")
-                    label_parts.append(f"{size}M CONTEXT")
-                elif context >= 1000:
-                    label_parts.append(f"{context // 1000}K CONTEXT")
-                elif context > 0:
-                    label_parts.append(f"{context} CONTEXT")
-                label = " · ".join(label_parts)
-            else:
-                label = model_id
-            options.append((model_id, label))
-        return sorted(options, key=lambda item: item[0].casefold())
+        return sorted({str(m.get("id")) for m in (rows or []) if m.get("id")})
 
     # A 1x1 transparent PNG — 68 bytes, the smallest thing that is a real image.
     _PIXEL = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"

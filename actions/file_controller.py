@@ -1,8 +1,6 @@
-import hashlib
 import os
 import shutil
 import platform
-import stat
 from pathlib import Path
 from datetime import datetime
 
@@ -13,7 +11,6 @@ except ImportError:
     _SEND2TRASH = False
 
 from core.undo import push_undo
-from core import confirm as confirm_gate
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -23,102 +20,22 @@ _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 _UNDO_CONTENT_LIMIT = 1_000_000
 
 
-def _file_signature(target: Path):
-    """Identity and content fingerprint for a file MINDER may later undo."""
-    try:
-        before = target.stat()
-        if not stat.S_ISREG(before.st_mode):
-            return None
-        digest = hashlib.sha256()
-        with target.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-        after = target.stat()
-        before_key = (before.st_dev, before.st_ino, before.st_size,
-                      before.st_mtime_ns, before.st_mode)
-        after_key = (after.st_dev, after.st_ino, after.st_size,
-                     after.st_mtime_ns, after.st_mode)
-        if before_key != after_key:
-            return None
-        return (*after_key, digest.hexdigest())
-    except (OSError, PermissionError):
-        return None
-
-
-def _tree_signature(target: Path):
-    """Fingerprint a copied file/tree so undo never deletes later user edits."""
-    try:
-        if target.is_file():
-            signature = _file_signature(target)
-            return ("file", signature) if signature is not None else None
-        if not target.is_dir():
-            return None
-
-        entries = []
-
-        def _describe(path: Path, relative: str):
-            info = path.lstat()
-            mode = info.st_mode
-            base = (info.st_dev, info.st_ino, info.st_size,
-                    info.st_mtime_ns, mode)
-            if stat.S_ISLNK(mode):
-                return (relative, "symlink", base, os.readlink(path))
-            if stat.S_ISDIR(mode):
-                return (relative, "directory", base)
-            if stat.S_ISREG(mode):
-                signature = _file_signature(path)
-                return (relative, "file", signature) if signature is not None else None
-            return (relative, "other", base)
-
-        root_entry = _describe(target, ".")
-        if root_entry is None:
-            return None
-        entries.append(root_entry)
-
-        for current, directories, files in os.walk(target, topdown=True, followlinks=False):
-            directories.sort()
-            files.sort()
-            current_path = Path(current)
-            # Symlinked directories are recorded but are never traversed.
-            for name in list(directories):
-                child = current_path / name
-                entry = _describe(child, child.relative_to(target).as_posix())
-                if entry is None:
-                    return None
-                entries.append(entry)
-                if child.is_symlink():
-                    directories.remove(name)
-            for name in files:
-                child = current_path / name
-                entry = _describe(child, child.relative_to(target).as_posix())
-                if entry is None:
-                    return None
-                entries.append(entry)
-
-        return ("directory", tuple(entries))
-    except OSError:
-        return None
-
-
 def _undo_move(src: Path, dst: Path):
-    """Reverse a move without replacing something created at the old path."""
+    """Reverse of a move: put it back where it came from."""
     def _fn():
         if not dst.exists():
             return f"'{dst.name}' is no longer there — nothing moved back."
-        if src.exists():
-            return (f"Cannot move '{dst.name}' back because '{src.name}' now exists "
-                    f"at the original location. Both paths were left untouched.")
         src.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(dst), str(src))
         return f"'{src.name}' is back in {src.parent.name}/."
     return _fn
 
 
-def _undo_create(target: Path, expected_signature=None):
-    """Remove a created file only while it still matches the created version.
+def _undo_create(target: Path):
+    """Reverse of a create: remove what we made — and only if we still made it.
 
-    Directories are removed only while empty. Later user changes are never
-    treated as part of the assistant's original operation."""
+    Deliberately refuses to touch a directory that has since been filled: the
+    undo for 'create a folder' is not 'delete whatever ended up in it'."""
     def _fn():
         if not target.exists():
             return f"'{target.name}' is already gone."
@@ -128,27 +45,20 @@ def _undo_create(target: Path, expected_signature=None):
                         f"leaving it alone rather than deleting your files.")
             target.rmdir()
         else:
-            current_signature = _file_signature(target)
-            if expected_signature is None or current_signature != expected_signature:
-                return (f"'{target.name}' changed after it was created. "
-                        f"Leaving it untouched.")
             target.unlink()
         return f"Removed '{target.name}'."
     return _fn
 
 
-def _undo_write(target: Path, previous: str | None, expected_signature=None):
-    """Restore prior text only if the file still matches MINDER's last write."""
+def _undo_write(target: Path, previous: str | None):
+    """Reverse of a write: restore the old contents, or remove a file that did
+    not exist before the write created it."""
     def _fn():
-        if not target.exists():
-            return f"'{target.name}' is already gone."
-        current_signature = _file_signature(target)
-        if expected_signature is None or current_signature != expected_signature:
-            return (f"'{target.name}' changed after MINDER wrote it. "
-                    f"Leaving the newer contents untouched.")
         if previous is None:
-            target.unlink()
-            return f"Removed '{target.name}' — it did not exist before."
+            if target.exists():
+                target.unlink()
+                return f"Removed '{target.name}' — it did not exist before."
+            return f"'{target.name}' is already gone."
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(previous, encoding="utf-8")
         return f"Restored the previous contents of '{target.name}'."
@@ -322,19 +232,18 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
         target = (base / name) if name else base
         if not _is_safe_path(target):
             return f"Access denied: {target}"
-        if target.exists():
-            return (f"'{target.name}' already exists. Nothing was changed; "
-                    f"use the write action to replace its contents.")
         target.parent.mkdir(parents=True, exist_ok=True)
-        # Exclusive creation closes the check/write race: never truncate a file
-        # that appeared after the exists() check.
-        with target.open("x", encoding="utf-8") as handle:
-            handle.write(content)
+        existed = target.exists()
+        previous = None
+        if existed:
+            try:
+                previous = target.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                previous = None
+        target.write_text(content, encoding="utf-8")
         push_undo(f"created {target.name}",
-                  _undo_create(target, _file_signature(target)))
+                  _undo_write(target, previous) if existed else _undo_create(target))
         return f"File created: {target.name}"
-    except FileExistsError:
-        return f"'{name or path}' already exists. Nothing was changed."
     except Exception as e:
         return f"Could not create file: {e}"
 
@@ -357,39 +266,16 @@ def create_folder(path: str, name: str = "") -> str:
         return f"Could not create folder: {e}"
 
 
-def _delete_approved_target(target: Path, original: Path, expected_signature) -> str:
-    """Move the reviewed target to Trash only if it is still the same file/tree."""
-    try:
-        if target.is_symlink() or not _is_safe_path(target):
-            return "Delete refused: the target became a symbolic link or left the safe home folder."
-        if not target.exists() or target.resolve() != original:
-            return "Delete refused: the target changed or disappeared while approval was pending."
-        if _tree_signature(target) != expected_signature:
-            return "Delete refused: the file or folder changed while approval was pending."
-        result = _safe_trash(target)
-        if result.startswith("Moved to Trash"):
-            push_undo(
-                f"deleted {original.name}",
-                lambda p=original: _restore_from_trash(p),
-            )
-        return result
-    except Exception as exc:
-        return f"Could not move to Trash: {exc}"
-
-
 def delete_file(path: str, name: str = "") -> str:
     try:
-        base = _resolve_path(path)
+        base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
             return f"Access denied: {target}"
-        if target.is_symlink():
-            return f"Access denied: symbolic links cannot be deleted by MINDER: {target}"
         if not target.exists():
             return f"Not found: {target.name}"
 
-        # Protect the user's well-known home folders even if their contents
-        # are empty. A delete request must name an item inside them instead.
+        # Safe-directory check — protect critical user folders
         protected = {
             _get_desktop(), _get_downloads(), _get_documents(),
             _get_pictures(), _get_music(), _get_videos(), Path.home()
@@ -398,44 +284,11 @@ def delete_file(path: str, name: str = "") -> str:
             return f"Protected directory, cannot delete: {target.name}"
 
         original = target.resolve()
-        expected_signature = _tree_signature(target)
-        if expected_signature is None:
-            return f"Delete refused: could not safely fingerprint {target.name}."
-
-        if target.is_dir():
-            entry_count = max(0, len(expected_signature[1]) - 1)
-            byte_count = sum(
-                entry[2][2]
-                for entry in expected_signature[1]
-                if len(entry) > 2 and entry[1] == "file" and entry[2] is not None
-            )
-            target_kind = f"folder containing {entry_count} item(s)"
-        else:
-            byte_count = target.stat().st_size
-            target_kind = "file"
-
-        detail = (
-            f"Exact path: {original}\n"
-            f"Target type: {target_kind}\n"
-            f"Approximate data size: {byte_count:,} bytes\n\n"
-            "MINDER will move this exact target to the operating system's Trash / "
-            "Recycle Bin, not permanently erase it. The target will be fingerprinted "
-            "again after approval; if it changed, the operation will be refused."
-        )
-        if len(detail) > confirm_gate.MAX_DETAIL_CHARS:
-            return (
-                "Delete refused: the complete target details could not be displayed "
-                "for approval."
-            )
-
-        return confirm_gate.request(
-            key=f"file-delete:{original}",
-            title=f"Approve moving to Trash: {original.name}",
-            detail=detail,
-            run=lambda: _delete_approved_target(
-                target, original, expected_signature,
-            ),
-        )
+        result   = _safe_trash(target)
+        if result.startswith("Moved to Trash"):
+            push_undo(f"deleted {original.name}",
+                      lambda p=original: _restore_from_trash(p))
+        return result
 
     except PermissionError:
         return f"Permission denied: {path}"
@@ -461,11 +314,6 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
         if dst.is_dir():
             dst = dst / src.name
 
-        if src.resolve() == dst.resolve():
-            return "Source and destination are the same path. Nothing was moved."
-        if dst.exists():
-            return (f"Destination already exists: {dst.name}. "
-                    f"Nothing was moved; choose a different destination.")
         dst.parent.mkdir(parents=True, exist_ok=True)
         origin = src.resolve()
         shutil.move(str(src), str(dst))
@@ -495,53 +343,23 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
         if dst.is_dir():
             dst = dst / src.name
 
-        if src.resolve() == dst.resolve():
-            return "Source and destination are the same path. Nothing was copied."
-        if dst.exists():
-            return (f"Destination already exists: {dst.name}. "
-                    f"Nothing was copied; choose a different destination.")
         dst.parent.mkdir(parents=True, exist_ok=True)
 
         if src.is_dir():
             shutil.copytree(str(src), str(dst))
         else:
-            # "xb" prevents copy2 from silently truncating a destination that
-            # appears between the exists() check and the copy.
-            destination_created = False
-            try:
-                with src.open("rb") as source_handle:
-                    with dst.open("xb") as target_handle:
-                        destination_created = True
-                        shutil.copyfileobj(source_handle, target_handle)
-                shutil.copystat(src, dst)
-            except Exception:
-                # Remove only a partial file created by this operation. If the
-                # exclusive open failed because another process won the race,
-                # that process's file must be left untouched.
-                if destination_created:
-                    try:
-                        dst.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                raise
+            shutil.copy2(str(src), str(dst))
 
-        # Undo may remove only the exact copy MINDER made. If the user has
-        # edited, added, replaced or removed anything inside it, keep it.
+        # The undo for a copy is deleting the copy — never the original.
         _copy = dst.resolve()
-        expected_copy_signature = _tree_signature(_copy)
         def _undo_copy():
             if not _copy.exists():
                 return f"The copy '{_copy.name}' is already gone."
-            current_signature = _tree_signature(_copy)
-            if (expected_copy_signature is None
-                    or current_signature != expected_copy_signature):
-                return (f"The copy '{_copy.name}' changed after it was created. "
-                        f"Leaving it untouched.")
             if _copy.is_dir():
                 shutil.rmtree(_copy)
             else:
                 _copy.unlink()
-            return f"Removed the unchanged copy in {_copy.parent.name}/."
+            return f"Removed the copy in {_copy.parent.name}/."
         push_undo(f"copied {src.name} to {dst.parent.name}/", _undo_copy)
 
         return f"Copied: {src.name} → {dst.parent.name}/"
@@ -604,85 +422,34 @@ def write_file(path: str, name: str = "", content: str = "",
             return f"Access denied: {target}"
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        existed = target.exists()
-        if existed and not target.is_file():
-            return f"Not a regular file: {target.name}"
-
-        # Preserve a reliable undo snapshot only for small, valid UTF-8 files.
-        # Decoding with errors='ignore' is unsafe here: it silently discards
-        # bytes and can turn an apparent undo into permanent corruption.
+        # Snapshot before writing. None means "did not exist", which is a
+        # different undo (delete it) from "existed and had this in it".
         previous: str | None = None
         undoable = True
-        original_stat = None
-        if existed:
+        if target.exists():
             try:
-                original_stat = target.stat()
-                if original_stat.st_size > _UNDO_CONTENT_LIMIT:
-                    undoable = False
+                if target.stat().st_size > _UNDO_CONTENT_LIMIT:
+                    undoable = False       # too large to hold in memory
                 else:
-                    previous = target.read_text(encoding="utf-8")
-            except (OSError, UnicodeError):
-                undoable = False
+                    previous = target.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                undoable = False           # binary, locked, unreadable
 
-        def _perform_write() -> str:
-            # Recheck the target after a confirmation delay. Do not overwrite a
-            # file that changed while the user was deciding, or one that was
-            # created at this path after the original request.
-            if existed:
-                try:
-                    current_stat = target.stat()
-                except OSError:
-                    return f"'{target.name}' changed or disappeared. Nothing was written."
-                if (original_stat is None
-                        or current_stat.st_size != original_stat.st_size
-                        or current_stat.st_mtime_ns != original_stat.st_mtime_ns):
-                    return (f"'{target.name}' changed while awaiting the operation. "
-                            f"Nothing was written; review it and try again.")
-            elif target.exists():
-                return (f"A file named '{target.name}' appeared at this location. "
-                        f"Nothing was written.")
+        mode = "a" if append else "w"
+        with open(target, mode, encoding="utf-8") as f:
+            f.write(content)
 
-            # Use exclusive creation for a new path. "w" could truncate a
-            # file created by another process just after the exists() check.
-            mode = ("a" if append else "w") if existed else "x"
-            try:
-                with target.open(mode, encoding="utf-8") as handle:
-                    handle.write(content)
-            except FileExistsError:
-                return (f"A file named '{target.name}' appeared at this location. "
-                        f"Nothing was written.")
-
-            action = "Appended to" if append else "Written to"
-            if undoable:
-                expected_signature = _file_signature(target)
-                if expected_signature is not None:
-                    push_undo(
-                        f"wrote to {target.name}",
-                        _undo_write(target, previous, expected_signature),
-                    )
-                    return f"{action}: {target.name}"
-                return (f"{action}: {target.name}. "
-                        f"(I could not verify a safe undo snapshot, so this change "
-                        f"cannot be undone.)")
-            return (f"{action}: {target.name}. "
-                    f"(This file could not be snapshotted safely, so the change "
-                    f"cannot be undone.)")
-
-        if existed and not undoable:
-            reason = ("larger than the undo snapshot limit"
-                      if original_stat and original_stat.st_size > _UNDO_CONTENT_LIMIT
-                      else "not readable as UTF-8 text")
-            return confirm_gate.request(
-                key=f"file-write:{target.resolve()}",
-                title=f"Overwrite {target.name} without undo",
-                detail=(f"The existing file is {reason}. Replacing it cannot be "
-                        f"undone. No changes have been made yet."),
-                run=_perform_write,
-            )
-
-        return _perform_write()
+        action = "Appended to" if append else "Written to"
+        if undoable:
+            push_undo(f"wrote to {target.name}", _undo_write(target, previous))
+            return f"{action}: {target.name}"
+        return (f"{action}: {target.name}. "
+                f"(Too large to keep a copy of the old contents, so this one "
+                f"cannot be undone.)")
     except Exception as e:
         return f"Could not write file: {e}"
+
+
 def find_files(name: str = "", extension: str = "",
                path: str = "home", max_results: int = 20) -> str:
     try:
@@ -772,9 +539,86 @@ def get_disk_usage(path: str = "home") -> str:
 
 
 def organize_desktop() -> str:
-    """Use the preview-and-approval desktop organizer instead of moving files directly."""
-    from actions.desktop import organize_desktop as approved_organize_desktop
-    return approved_organize_desktop()
+    type_map = {
+        "Images":    {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico", ".heic"},
+        "Documents": {".pdf", ".doc", ".docx", ".txt", ".xls", ".xlsx",
+                      ".ppt", ".pptx", ".csv", ".odt", ".ods", ".odp"},
+        "Videos":    {".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm", ".m4v"},
+        "Music":     {".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma", ".m4a"},
+        "Archives":  {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"},
+        "Code":      {".py", ".js", ".ts", ".html", ".css", ".json", ".xml",
+                      ".cpp", ".java", ".cs", ".go", ".rs", ".sh"},
+    }
+
+    desktop = _get_desktop()
+    moved, skipped = [], []
+    journal: list[tuple[Path, Path]] = []   # (where it was, where it went)
+
+    try:
+        for item in desktop.iterdir():
+            # Leave folders, hidden files and organize-folders untouched
+            if item.is_dir() or item.name.startswith("."):
+                continue
+            if item.name in {k for k in type_map}:
+                continue
+
+            ext        = item.suffix.lower()
+            target_dir = desktop / "Others"
+            for folder, exts in type_map.items():
+                if ext in exts:
+                    target_dir = desktop / folder
+                    break
+
+            target_dir.mkdir(exist_ok=True)
+            new_path = target_dir / item.name
+
+            if new_path.exists():
+                skipped.append(item.name)
+                continue
+
+            origin = item.resolve()
+            shutil.move(str(item), str(new_path))
+            journal.append((origin, new_path.resolve()))
+            moved.append(f"{item.name} → {target_dir.name}/")
+
+        # One command, dozens of moves — so one undo that reverses all of them.
+        # Without this, "organize my desktop" is the single least reversible
+        # thing the assistant can do to a person's files, and it was completely
+        # ungated.
+        if journal:
+            def _undo_organize(entries=tuple(journal)):
+                restored = 0
+                for origin, moved_to in entries:
+                    try:
+                        if moved_to.exists():
+                            origin.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(moved_to), str(origin))
+                            restored += 1
+                    except Exception as e:
+                        print(f"[file] undo organize: {moved_to.name}: {e}")
+                # Clear away the folders we created, but only while they are
+                # empty — anything the user put in since stays.
+                for folder in {m.parent for _o, m in entries}:
+                    try:
+                        if folder.exists() and folder.is_dir() and not any(folder.iterdir()):
+                            folder.rmdir()
+                    except Exception:
+                        pass
+                return f"{restored} file(s) put back on the desktop."
+            push_undo(f"organized the desktop ({len(journal)} files)", _undo_organize)
+
+        result = f"Desktop organized: {len(moved)} files moved."
+        if moved:
+            preview = moved[:8]
+            result += "\n" + "\n".join(preview)
+            if len(moved) > 8:
+                result += f"\n... and {len(moved) - 8} more."
+        if skipped:
+            result += f"\n{len(skipped)} file(s) skipped (name conflict)."
+        return result
+
+    except Exception as e:
+        return f"Could not organize desktop: {e}"
 
 
 def get_file_info(path: str, name: str = "") -> str:

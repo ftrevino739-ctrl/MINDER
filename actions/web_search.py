@@ -16,14 +16,6 @@ _quota_lock          = threading.Lock()
 
 
 def _gemini_available() -> bool:
-    """Gemini grounding is allowed only when the user selected Gemini mode."""
-    try:
-        from memory.config_manager import get_provider_mode
-        if get_provider_mode() != "gemini":
-            return False
-    except Exception:
-        # If the engine cannot be determined, do not send a query to Google.
-        return False
     with _quota_lock:
         return time.monotonic() >= _quota_blocked_until
 
@@ -82,16 +74,13 @@ API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 
 
 def _get_api_key() -> str:
-    try:
-        from memory.config_manager import get_gemini_key
-        return str(get_gemini_key() or "")
-    except Exception:
-        return ""
+    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)["gemini_api_key"]
 
 
 def _gemini_search(query: str) -> str:
     if not _gemini_available():
-        raise _QuotaCooldown("Gemini grounding is disabled or in quota cooldown")
+        raise _QuotaCooldown("Gemini grounding is in quota cooldown")
 
     from core import gemini
 
@@ -176,6 +165,43 @@ def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
     return results
 
 
+def _ddg_images(query: str, max_results: int = 12) -> list[dict]:
+    DDGS = _get_ddgs()
+    out = []
+    try:
+        with DDGS() as ddgs:
+            for r in ddgs.images(query, max_results=max_results):
+                if r.get("image"):
+                    out.append({"title": r.get("title", ""), "snippet": "",
+                                "url": r.get("url", ""), "source": r.get("source", ""),
+                                "image": r.get("image", "")})
+    except Exception as e:
+        print(f"[WebSearch] ⚠️ DDG images() failed: {e}")
+    return out
+
+
+# ── Results as data, for plugins ──────────────────────────────────────────────
+# The same names and shapes as Torvis's web_search, so a plugin written for
+# both (Build guide, Shopping assistant, the Holo Desk's news) gets rows here
+# too: [{title, snippet, url, source}]. From DuckDuckGo; `region` / `language`
+# are accepted and not needed by it.
+
+def search_results(query: str, max_results: int = 6, region: str = "") -> list[dict]:
+    """[{title, snippet, url, source}] for a web search."""
+    return _ddg_search(query, max_results=max_results)
+
+
+def news_results(query: str, max_results: int = 8, region: str = "", language: str = "") -> list[dict]:
+    """[{title, snippet, url, source}] of news articles (a web search when
+    there is no news for it)."""
+    return _ddg_news(query, max_results=max_results)
+
+
+def image_results(query: str, max_results: int = 12) -> list[dict]:
+    """[{title, url, source, image}] — `image` is the picture's own address."""
+    return _ddg_images(query, max_results=max_results)
+
+
 def _format_ddg(query: str, results: list[dict]) -> str:
     if not results:
         return f"No results found for: {query}"
@@ -212,11 +238,10 @@ def _format_news(query: str, results: list[dict]) -> str:
 
 def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
     """
-    Fetch headlines through Gemini grounding only when Gemini mode is selected.
-    In provider mode, return an empty result without contacting Google.
+    Fetches current headlines via Gemini grounded search.
+    Optimised for speed: minimal prompt + strict token cap.
+    Returns (headline_list, raw_text_for_display).
     """
-    if not _gemini_available():
-        return [], ""
     import re
     from core import gemini
 
@@ -253,7 +278,7 @@ def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
 # ── Modes ──────────────────────────────────────────────────────────────────────
 
 def _search(query: str) -> str:
-    """Search with Gemini grounding only in Gemini mode; otherwise use DDG."""
+    """Default search — Gemini grounded, DDG fallback."""
     try:
         return _gemini_search(query)
     except Exception as e:
@@ -414,7 +439,7 @@ def web_search(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "web_search",
-    "description": "Searches the web. Use for ANY question about current facts, events, prices, or topics — always prefer this over guessing. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items).",
+    "description": "Searches the web. Use for anything that changes or that you are not sure of — news, events, results, prices, schedules, anything recent — always prefer this over guessing. Not for settled general knowledge you are sure of (a country's capital, a definition, history, arithmetic, a translation): answer that directly. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items).",
     "parameters": {
         "type": "OBJECT",
         "properties": {

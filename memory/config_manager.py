@@ -1,7 +1,9 @@
+import functools
 import json
 import os
 import sys
-import tempfile
+import threading
+import time
 from pathlib import Path
 
 def get_base_dir() -> Path:
@@ -15,97 +17,104 @@ CONFIG_FILE = CONFIG_DIR / "api_keys.json"
 
 def ensure_config_dir() -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    # Provider credentials share this file with other settings. On POSIX,
-    # restrict the containing directory to the current user where supported.
-    if os.name != "nt":
-        try:
-            os.chmod(CONFIG_DIR, 0o700)
-        except OSError:
-            pass
-
-
-def _read_raw_config() -> dict:
-    """Read api_keys.json without resolving credential-vault references."""
-    if not CONFIG_FILE.exists():
-        return {}
-    try:
-        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _write_config(data: dict, indent: int = 4) -> None:
-    """Atomically persist configuration and restrict POSIX file permissions.
-
-    When a supported OS credential vault is active, secret fields are moved
-    there and the file stores only a reference. Without a vault this remains
-    a permission-restricted JSON file, not encryption.
-    """
-    from memory.credential_vault import protect_for_disk
-
-    stored = protect_for_disk(data, _read_raw_config())
-    ensure_config_dir()
-    payload = json.dumps(stored, indent=indent) + "\n"
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=CONFIG_DIR,
-            prefix=f".{CONFIG_FILE.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-            if os.name != "nt":
-                os.chmod(temporary, 0o600)
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, CONFIG_FILE)
-        temporary = None
-        if os.name != "nt":
-            os.chmod(CONFIG_FILE, 0o600)
-    finally:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
 
 def config_exists() -> bool:
     return CONFIG_FILE.exists()
 
 
-def save_config(data: dict) -> None:
-    """Replace the whole configuration through the atomic, vault-aware writer."""
-    if not isinstance(data, dict):
-        raise ValueError("configuration root must be an object")
-    _write_config(data)
+# ── Reading and writing the file ─────────────────────────────────────────────
+# Many threads use this file at once: the interface, the conversation loop,
+# plugins polling a server, background tasks. Every setter read the file,
+# changed one key and rewrote it IN PLACE, which failed two ways:
+#
+#   * a reader that arrived mid-write saw half a file, parsed nothing, and
+#     treated every setting as unset — wake word off, no key, Gemini mode;
+#   * a SETTER that arrived mid-write did the same, then wrote its one key into
+#     an otherwise empty dict — erasing every other setting for good.
+#
+# Writes now go to a temporary file that replaces the real one in a single step,
+# so a reader sees the old file or the new one and never half of either, and
+# setters in this process take turns.
+_lock = threading.RLock()
 
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _lock:
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+def _write_config(data: dict) -> None:
+    ensure_config_dir()
+    tmp = CONFIG_FILE.with_name(CONFIG_FILE.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    for attempt in range(20):
+        try:
+            os.replace(tmp, CONFIG_FILE)
+            return
+        except PermissionError:
+            # Windows: an antivirus scan or a reader can hold the file for a
+            # moment. Worth a short wait, never a lost setting.
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _read_for_write() -> dict:
+    """The current settings, for a setter to change one of them.
+
+    A file that exists but cannot be parsed is set aside as
+    api_keys.json.broken-<time> rather than silently replaced by one key — it
+    may be a hand edit with a missing comma, and it still holds the user's key."""
+    if not CONFIG_FILE.exists():
+        return {}
+    last = None
+    for _ in range(3):
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError) as e:
+            last = e
+            time.sleep(0.05)
+    backup = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.broken-{int(time.time())}")
+    try:
+        os.replace(CONFIG_FILE, backup)
+        print(f"[Config] api_keys.json could not be read ({last}) - kept as {backup.name}")
+    except Exception:
+        pass
+    return {}
+
+@_locked
 def save_api_keys(gemini_api_key: str) -> None:
     ensure_config_dir()
-    data = _read_raw_config()
+
+    data = _read_for_write()
+
     data["gemini_api_key"] = gemini_api_key.strip()
-    _write_config(data, indent=2)
+    if data["gemini_api_key"]:
+        data.pop("local_only", None)     # a key given is a choice to use Gemini again
+    _write_config(data)
 
 def load_api_keys() -> dict:
     if not CONFIG_FILE.exists():
         return {}
-    try:
-        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    except Exception as e:
-        print(f"❌ Failed to load api_keys.json: {e}")
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    try:
-        from memory.credential_vault import reveal_config
-        return reveal_config(data)
-    except Exception:
-        return data
+    for attempt in range(3):
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            if attempt == 2:
+                # Plain text: an emoji here raised UnicodeEncodeError on a
+                # Windows console, turning a failed read into a crash.
+                print(f"[Config] Failed to load api_keys.json: {e}")
+                return {}
+            time.sleep(0.05)
+    return {}
 
 def get_gemini_key() -> str | None:
-    from memory.credential_vault import as_secret
-    value = as_secret(load_api_keys().get("gemini_api_key")).strip()
-    return value or None
+    return load_api_keys().get("gemini_api_key")
 
 def is_configured() -> bool:
     key = get_gemini_key()
@@ -113,8 +122,8 @@ def is_configured() -> bool:
 
 
 def get_assistant_name() -> str:
-    """Return the configured assistant name, or 'MINDER' if not set."""
-    return load_api_keys().get("assistant_name", "MINDER") or "MINDER"
+    """Return the configured assistant name, or 'JARVIS' if not set."""
+    return load_api_keys().get("assistant_name", "JARVIS") or "JARVIS"
 
 
 def get_user_name() -> str:
@@ -122,16 +131,12 @@ def get_user_name() -> str:
     return load_api_keys().get("user_name", "")
 
 
+@_locked
 def save_assistant_config(assistant_name: str, user_name: str) -> None:
     """Persist assistant name and user name to config."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-    data["assistant_name"] = assistant_name.strip() or "MINDER"
+    data = _read_for_write()
+    data["assistant_name"] = assistant_name.strip() or "JARVIS"
     data["user_name"] = user_name.strip()
     _write_config(data)
 
@@ -150,16 +155,12 @@ def get_voice() -> str:
     return v if v in AVAILABLE_VOICES else DEFAULT_VOICE
 
 
+@_locked
 def save_voice(voice_name: str) -> None:
     """Persist the chosen Live voice. Unknown names collapse to the default so a
     bad value can never reach the API and break the session."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data = _read_for_write()
     v = (voice_name or "").strip()
     data["voice_name"] = v if v in AVAILABLE_VOICES else DEFAULT_VOICE
     _write_config(data)
@@ -170,14 +171,10 @@ def get_wake_word_enabled() -> bool:
     return load_api_keys().get("wake_word_enabled", False)
 
 
+@_locked
 def save_wake_word_enabled(enabled: bool) -> None:
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data = _read_for_write()
     data["wake_word_enabled"] = bool(enabled)
     _write_config(data)
 
@@ -191,20 +188,7 @@ def save_push_to_talk_enabled(enabled: bool) -> None:
     _save_flag("push_to_talk_enabled", enabled)
 
 
-def get_barge_in_enabled() -> bool:
-    """Whether MINDER may stop speaking when a different voice is sustained.
-
-    Off by default. The echo guard can do this, but the result depends on the
-    room, speakers and microphone. It is not certified on the target PC.
-    """
-    return bool(load_api_keys().get("barge_in_enabled", False))
-
-
-def save_barge_in_enabled(enabled: bool) -> None:
-    _save_flag("barge_in_enabled", bool(enabled))
-
-
-HUD_STYLES = ("face", "core")
+HUD_STYLES = ("deck", "face", "core")
 
 
 def get_hud_style() -> str:
@@ -215,13 +199,15 @@ def get_hud_style() -> str:
     with; anyone who preferred the older look can switch back in ⚙ and the
     choice survives a restart.
     """
-    v = str(load_api_keys().get("hud_style", "face")).strip().lower()
-    return v if v in HUD_STYLES else "face"
+    # Mark 58: the Deck is the look a new install starts with; a choice
+    # already made (the head, the reactor) is kept.
+    v = str(load_api_keys().get("hud_style", "deck")).strip().lower()
+    return v if v in HUD_STYLES else "deck"
 
 
 def save_hud_style(style: str) -> None:
     s = str(style or "").strip().lower()
-    _save_flag("hud_style", s if s in HUD_STYLES else "face")
+    _save_flag("hud_style", s if s in HUD_STYLES else "deck")
 
 
 def get_ui_scale() -> float:
@@ -294,14 +280,10 @@ def get_turn_tuning() -> dict:
     }
 
 
+@_locked
 def save_turn_tuning(values: dict) -> None:
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data = _read_for_write()
     cur = data.get("turn_tuning")
     cur = dict(cur) if isinstance(cur, dict) else {}
     cur.update(values or {})
@@ -343,15 +325,11 @@ def save_media_resolution(value: str) -> None:
     _save_flag("media_resolution", v if v in MEDIA_RESOLUTIONS else "medium")
 
 
+@_locked
 def _save_flag(key: str, value) -> None:
     """Read-modify-write one key without disturbing the rest of the config."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data = _read_for_write()
     data[key] = bool(value) if isinstance(value, bool) else value
     _write_config(data)
 
@@ -360,14 +338,10 @@ def get_brief_enabled() -> bool:
     return load_api_keys().get("morning_brief_enabled", True)
 
 
+@_locked
 def save_brief_enabled(enabled: bool) -> None:
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data = _read_for_write()
     data["morning_brief_enabled"] = enabled
     _write_config(data)
 
@@ -379,6 +353,7 @@ def save_brief_enabled(enabled: bool) -> None:
 # both the factory setting and what an unresolvable saved device falls back to —
 # so unplugging a headset degrades to the built-in speakers instead of crashing.
 
+@_locked
 def _patch_config(**fields) -> None:
     """Read-modify-write one or more keys in api_keys.json.
 
@@ -386,14 +361,15 @@ def _patch_config(**fields) -> None:
     setting is one line, and there is one place where a corrupt config file is
     handled instead of nine."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data = _read_for_write()
     data.update(fields)
     _write_config(data)
+
+
+def update_config(**fields) -> None:
+    """Set one or more top-level settings, leaving every other one as it is.
+    For code outside this file that used to rewrite api_keys.json itself."""
+    _patch_config(**fields)
 
 
 def get_input_device() -> str:
@@ -414,18 +390,12 @@ def save_output_device(name: str) -> None:
     _patch_config(output_device=(name or "").strip())
 
 
-def get_plugin_enabled(plugin_name: str, source_sha256: str = "") -> bool:
-    """Only enable the exact plugin source the user explicitly approved."""
-    data = load_api_keys()
-    enabled = data.get("plugins_enabled", {})
-    approved = data.get("plugin_source_hashes", {})
-    return bool(
-        isinstance(enabled, dict)
-        and enabled.get(plugin_name, False)
-        and isinstance(approved, dict)
-        and source_sha256
-        and approved.get(plugin_name) == source_sha256
-    )
+def get_plugin_enabled(plugin_name: str, default: bool = True) -> bool:
+    """Plugins are enabled by default the moment they're discovered (opt-out
+    model). `default` is what to answer before the user chose (plugins written
+    for Torvis pass their own)."""
+    v = load_api_keys().get("plugins_enabled", {}).get(plugin_name)
+    return v if isinstance(v, bool) else default
 
 
 # ── Per-plugin settings ("tokens" / connection details) ───────────────────────
@@ -446,16 +416,12 @@ def get_plugin_setting(namespace: str, key: str, default=None):
     return get_plugin_config(namespace).get(key, default)
 
 
+@_locked
 def save_plugin_config(namespace: str, values: dict) -> None:
     """Merge `values` into a namespace's stored config (read-modify-write, like
     every other helper here). Only the provided keys are touched."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data = _read_for_write()
     pc = data.get("plugin_config")
     if not isinstance(pc, dict):
         pc = {}
@@ -468,91 +434,27 @@ def save_plugin_config(namespace: str, values: dict) -> None:
     _write_config(data)
 
 
-def save_plugin_enabled(
-    plugin_name: str, enabled: bool, source_sha256: str = "",
-) -> None:
-    """Persist explicit opt-in and the exact source revision approved by the user."""
+@_locked
+def save_plugin_enabled(plugin_name: str, enabled: bool) -> None:
     ensure_config_dir()
-    original_bytes = None
-    if CONFIG_FILE.exists():
-        try:
-            original_bytes = CONFIG_FILE.read_bytes()
-            data = json.loads(original_bytes.decode("utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError("configuration root must be an object")
-        except Exception as exc:
-            raise RuntimeError(
-                "Plugin permission was not changed because api_keys.json "
-                "could not be read safely; the original file was left untouched."
-            ) from exc
-    else:
-        data = {}
-
+    data = _read_for_write()
     plugins_cfg = data.get("plugins_enabled")
     if not isinstance(plugins_cfg, dict):
         plugins_cfg = {}
-    plugins_cfg[plugin_name] = bool(enabled)
+    plugins_cfg[plugin_name] = enabled
     data["plugins_enabled"] = plugins_cfg
-
-    hashes = data.get("plugin_source_hashes")
-    if not isinstance(hashes, dict):
-        hashes = {}
-    if enabled:
-        digest = str(source_sha256 or "").strip().lower()
-        if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
-            raise ValueError("Enabling a plugin requires its inspected SHA-256 source hash.")
-        hashes[plugin_name] = digest
-    data["plugin_source_hashes"] = hashes
-
-    temp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=CONFIG_DIR,
-            prefix=f".{CONFIG_FILE.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temp_path = Path(handle.name)
-            json.dump(data, handle, indent=4)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-
-        # Refuse to replace a configuration file that changed while this
-        # permission update was being prepared.
-        if original_bytes is None:
-            if CONFIG_FILE.exists():
-                raise RuntimeError(
-                    "Plugin permission was not saved because a new configuration "
-                    "file appeared during the update. Retry after reviewing it."
-                )
-        elif not CONFIG_FILE.exists() or CONFIG_FILE.read_bytes() != original_bytes:
-            raise RuntimeError(
-                "Plugin permission was not saved because api_keys.json changed "
-                "during the update. Retry after reviewing the latest settings."
-            )
-
-        os.replace(temp_path, CONFIG_FILE)
-        temp_path = None
-    finally:
-        if temp_path is not None:
-            try:
-                temp_path.unlink(missing_ok=True)
-            except Exception:
-                pass
-
+    _write_config(data)
 
 # ── Providers: local STT/LLM/TTS and non-Gemini APIs ─────────────────────────
 # Stored here rather than in a file of their own, for the same reason plugin
 # settings are: one config to back up, one already in .gitignore, one place a
 # user knows to look.
 #
-# The provider pipeline is the default when no mode is stored. Gemini Live
-# is used only after the user explicitly selects it in ENGINE & PROVIDERS.
-# Provider setup errors must remain visible; callers must not silently switch
-# to another vendor when the chosen pipeline is missing or unavailable.
+# The important property is what happens when nobody has configured anything.
+# `get_provider_mode()` returns "gemini" on a config that has never heard of
+# providers, and every caller checks that BEFORE importing the providers
+# package — so an ordinary install never executes a line of it. This is the
+# whole basis of the claim that the folder costs nothing when unused.
 PROVIDER_MODE_GEMINI = "gemini"      # the conversation runs on the Live API
 PROVIDER_MODE_PIPELINE = "pipeline"  # STT -> LLM -> TTS, assembled from providers
 
@@ -607,30 +509,11 @@ def get_providers() -> dict:
 
 
 def get_provider_mode() -> str:
-    """Which engine holds the conversation.
-
-    The provider pipeline is the safe default. Gemini Live is selected only
-    when the user explicitly chooses it in ENGINE & PROVIDERS.
-    """
+    """Which engine holds the conversation. Defaults to Gemini Live."""
     mode = str(get_providers().get("mode", "") or "").strip().lower()
     return mode if mode in (PROVIDER_MODE_GEMINI, PROVIDER_MODE_PIPELINE) \
-        else PROVIDER_MODE_PIPELINE
+        else PROVIDER_MODE_GEMINI
 
-
-def is_initial_setup_complete() -> bool:
-    """Whether the first-run screen has enough information to proceed.
-
-    The OS choice is always required. A Gemini key is required only when
-    Gemini Live was explicitly selected; the provider pipeline must be
-    allowed to start without any Gemini credential.
-    """
-    data = load_api_keys()
-    if not str(data.get("os_system") or "").strip():
-        return False
-    if get_provider_mode() == PROVIDER_MODE_GEMINI:
-        key = str(data.get("gemini_api_key") or "").strip()
-        return len(key) > 15
-    return True
 
 def get_provider_config(provider_id: str) -> dict:
     """Stored settings for one provider — address, model, key, limits."""
@@ -660,6 +543,7 @@ def get_sidecar_provider() -> str:
     return str(get_providers().get("sidecar", "") or "").strip()
 
 
+@_locked
 def _patch_providers(**fields) -> None:
     p = get_providers()
     p.update(fields)
@@ -670,9 +554,10 @@ def save_provider_mode(mode: str) -> None:
     mode = (mode or "").strip().lower()
     _patch_providers(mode=mode if mode in (PROVIDER_MODE_GEMINI,
                                            PROVIDER_MODE_PIPELINE)
-                     else PROVIDER_MODE_PIPELINE)
+                     else PROVIDER_MODE_GEMINI)
 
 
+@_locked
 def save_provider_config(provider_id: str, values: dict) -> None:
     """Merge settings for one provider. Only the given keys are touched, so the
     panel can save one field without reading and rewriting the rest."""
@@ -688,6 +573,7 @@ def save_provider_config(provider_id: str, values: dict) -> None:
     _patch_config(providers=p)
 
 
+@_locked
 def save_pipeline(stt: str = None, llm: str = None, tts: str = None) -> None:
     """Set one or more pipeline slots. `None` leaves a slot alone; '' clears it."""
     p = get_providers()
@@ -734,6 +620,7 @@ def save_sidecar_first(enabled: bool) -> None:
     _patch_providers(sidecar_first=bool(enabled))
 
 
+@_locked
 def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
                    sidecar: str = None, sidecar_first: bool = None,
                    coding: str = None) -> None:
@@ -752,12 +639,7 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
     that only edited one does not have to send the others.
     """
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data = _read_for_write()
 
     block = data.get("providers")
     block = _upgrade_ids(dict(block)) if isinstance(block, dict) else {}
@@ -765,7 +647,7 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
     if mode is not None:
         m = str(mode).strip().lower()
         block["mode"] = m if m in (PROVIDER_MODE_GEMINI,
-                                   PROVIDER_MODE_PIPELINE) else PROVIDER_MODE_PIPELINE
+                                   PROVIDER_MODE_PIPELINE) else PROVIDER_MODE_GEMINI
     if pipeline is not None:
         current = block.get("pipeline")
         current = dict(current) if isinstance(current, dict) else {}
@@ -789,3 +671,48 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
 
     data["providers"] = block
     _write_config(data)
+
+
+# ── Mark 58: how the interface looks (gui/look.py) ───────────────────────────
+# One dict under "ui_look", so a new option is one default here and nothing
+# else; an unknown or broken value falls back to its default, never an error.
+UI_LOOK_DEFAULTS = {
+    "panels": "hud",        # hud | classic
+    "motion": "full",       # full | calm | off
+    "backdrop": "grid",     # grid | hex | stars | plain
+    "glow": 70,             # 0-100
+    "glass": 55,            # 0-100: how solid the panels are
+    "parallax": True,
+    "scanlines": True,
+    "boot": True,
+    "modules": {"systems": True, "windows": True, "network": True,
+                "status": True, "tasks": True},
+}
+_UI_LOOK_CHOICES = {"panels": ("hud", "classic"), "motion": ("full", "calm", "off"),
+                    "backdrop": ("grid", "hex", "stars", "plain")}
+
+
+def get_ui_look() -> dict:
+    raw = load_api_keys().get("ui_look")
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for k, dv in UI_LOOK_DEFAULTS.items():
+        v = raw.get(k, dv)
+        if k in _UI_LOOK_CHOICES:
+            v = str(v).lower()
+            v = v if v in _UI_LOOK_CHOICES[k] else dv
+        elif isinstance(dv, bool):
+            v = bool(v) if isinstance(v, (bool, int)) else dv
+        elif isinstance(dv, int):
+            try:
+                v = max(0, min(100, int(v)))
+            except (TypeError, ValueError):
+                v = dv
+        elif isinstance(dv, dict):
+            v = {m: bool(v.get(m, on)) if isinstance(v, dict) else on for m, on in dv.items()}
+        out[k] = v
+    return out
+
+
+def save_ui_look(look: dict) -> None:
+    _save_flag("ui_look", {k: look[k] for k in UI_LOOK_DEFAULTS if k in look})
